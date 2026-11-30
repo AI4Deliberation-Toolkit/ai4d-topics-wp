@@ -896,6 +896,26 @@ class Test_Extractor extends AI4D_Topics_Test_Case {
         $this->assertCount( 2, $calls );
     }
 
+    public function test_duplicate_save_while_toolkit_marked_down_is_a_duplicate_not_a_failure() {
+        $id    = $this->article();
+        $calls = array();
+        $this->record( $calls, $this->ok_response() );
+        $this->hook();
+
+        wp_update_post( array( 'ID' => $id ) );
+        $this->assertCount( 1, $calls );
+        $this->assertSame( '', (string) get_post_meta( $id, '_ai4d_extraction_error', true ) );
+
+        // Another post's failure marks the toolkit down.
+        AI4D_Topics_Extractor::mark_toolkit_down();
+        AI4D_Topics_Log::clear();
+
+        $this->assertSame( 'duplicate', ai4d_topics_extractor()->run( $id ) );
+        $this->assertCount( 1, $calls );
+        $this->assertSame( '', (string) get_post_meta( $id, '_ai4d_extraction_error', true ), 'a current article gets no error' );
+        $this->assertSame( array(), AI4D_Topics_Log::get_all(), 'no failure row' );
+    }
+
     public function test_timeout_marks_unavailable_and_next_saves_skip_without_call() {
         $ids = array();
         for ( $i = 0; $i < 5; $i++ ) {

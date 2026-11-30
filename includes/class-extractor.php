@@ -261,14 +261,6 @@ class AI4D_Topics_Extractor {
             return self::OUTCOME_DRY_RUN;
         }
 
-        // While the toolkit is marked unavailable, saves don't wait on it again
-        // (spec 6.0 point 10). Re-extract, bulk and the runner decide for themselves.
-        if ( $save && self::toolkit_down() ) {
-            update_post_meta( $post_id, '_ai4d_extraction_error', self::OUTCOME_TOOLKIT_UNAVAILABLE );
-            AI4D_Topics_Log::append( 'failure', $post_id, 'not sent: toolkit marked unavailable after a failed call' );
-            return self::OUTCOME_TOOLKIT_UNAVAILABLE;
-        }
-
         // Consultation members are worked out once per send; the runner resets
         // once per pass instead (spec 6.3).
         if ( ! $runner && ! empty( $settings['send_groups'] ) ) {
@@ -284,6 +276,15 @@ class AI4D_Topics_Extractor {
             && $hash === (string) get_post_meta( $post_id, '_ai4d_sent_hash', true )
             && time() - (int) get_post_meta( $post_id, '_ai4d_extracted_at', true ) < self::DUPLICATE_SECONDS ) {
             return self::OUTCOME_DUPLICATE;
+        }
+
+        // After the duplicate check: a current article is not reported as failed.
+        // While the toolkit is marked unavailable, saves don't wait on it again
+        // (spec 6.0 point 10). Re-extract, bulk and the runner decide for themselves.
+        if ( $save && self::toolkit_down() ) {
+            update_post_meta( $post_id, '_ai4d_extraction_error', self::OUTCOME_TOOLKIT_UNAVAILABLE );
+            AI4D_Topics_Log::append( 'failure', $post_id, 'not sent: toolkit marked unavailable after a failed call' );
+            return self::OUTCOME_TOOLKIT_UNAVAILABLE;
         }
 
         $extra = array_intersect_key( $payload, array( 'title' => true, 'group' => true ) );
