@@ -56,7 +56,7 @@ class AI4D_Topics_Runner_Status {
     }
 
     private static function when( int $ts ): string {
-        return wp_date( 'Y-m-d H:i:s', $ts );
+        return function_exists( 'wp_date' ) ? wp_date( 'Y-m-d H:i:s', $ts ) : date_i18n( 'Y-m-d H:i:s', $ts );
     }
 
     private static function render(): void {
