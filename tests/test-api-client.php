@@ -490,4 +490,250 @@ class Test_API_Client extends WP_UnitTestCase {
         $this->assertNull( $result['payload'] );
         $this->assertFalse( $result['not_modified'] );
     }
+
+    /* ---------- v0.2.0: extras, caps, type checks, error classes, get_similar ---------- */
+
+    private function ok( $body ) {
+        return array( 'response' => array( 'code' => 200 ), 'headers' => array(), 'body' => is_string( $body ) ? $body : wp_json_encode( $body ) );
+    }
+
+    public function test_extract_body_unchanged_without_extra() {
+        $expected = wp_json_encode( array( 'platform' => 'wordpress-opengov', 'article_id' => 42, 'article' => 'text', 'comments' => array(), 'language' => 'el' ) );
+        $this->stub_http( $this->ok( array( 'normalized' => array() ) ) );
+        ( new AI4D_Topics_API_Client() )->extract( 42, 'text' );
+        $this->assertSame( $expected, $this->captured_request['args']['body'] );
+
+        $this->use_gateway_mode();
+        ( new AI4D_Topics_API_Client() )->extract( 42, 'text', array() );
+        $this->assertSame( $expected, wp_json_encode( json_decode( $this->captured_request['args']['body'], true )['input'] ) );
+    }
+
+    public function test_extract_appends_title_then_group() {
+        $this->stub_http( $this->ok( array( 'normalized' => array() ) ) );
+        ( new AI4D_Topics_API_Client() )->extract( 42, 't', array( 'group' => '759', 'title' => 'Άρθρο 1' ) );
+        $body = json_decode( $this->captured_request['args']['body'], true );
+        $this->assertSame( array( 'platform', 'article_id', 'article', 'comments', 'language', 'title', 'group' ), array_keys( $body ) );
+        $this->assertSame( '759', $body['group'] );
+        $this->assertSame( 'Άρθρο 1', $body['title'] );
+    }
+
+    public function test_every_call_caps_response_size() {
+        $this->stub_http( $this->ok( array( 'normalized' => array(), 'results' => array(), 'parents' => array() ) ) );
+        $client = new AI4D_Topics_API_Client();
+        $client->extract( 1, 'x' );
+        $this->assertSame( 1048576, $this->captured_request['args']['limit_response_size'] );
+        $client->get_similar( 1 );
+        $this->assertSame( 1048576, $this->captured_request['args']['limit_response_size'] );
+        $client->get_taxonomy();
+        $this->assertSame( 2097152, $this->captured_request['args']['limit_response_size'] );
+    }
+
+    /** @dataProvider wrong_typed_items */
+    public function test_extract_drops_items_with_wrong_types( array $bad ) {
+        $good = array( 'topic_id' => 'ok-topic', 'score' => 0.5, 'parent' => 'p' );
+        $this->stub_http( $this->ok( array( 'normalized' => array( $bad, $good ), 'taxonomy_version' => 'v' ) ) );
+        $result = ( new AI4D_Topics_API_Client() )->extract( 1, 'x' );
+        $this->assertNull( $result['error'] );
+        $slugs = array_column( $result['topics'], 'slug' );
+        $this->assertContains( 'ok-topic', $slugs );
+        $this->assertSame( array( 'p', 'ok-topic' ), $slugs );
+    }
+
+    public function wrong_typed_items(): array {
+        return array(
+            'topic_id array'  => array( array( 'topic_id' => array( 'a' ), 'score' => 0.1 ) ),
+            'topic_id int'    => array( array( 'topic_id' => 5, 'score' => 0.1 ) ),
+            'topic_id null'   => array( array( 'topic_id' => null, 'score' => 0.1 ) ),
+            'topic_id empty'  => array( array( 'topic_id' => '', 'score' => 0.1 ) ),
+            'score string'    => array( array( 'topic_id' => 'x', 'score' => 'high' ) ),
+            'score array'     => array( array( 'topic_id' => 'x', 'score' => array( 1 ) ) ),
+            'parent array'    => array( array( 'topic_id' => 'x', 'score' => 0.1, 'parent' => array( 'p' ) ) ),
+        );
+    }
+
+    /** @dataProvider malformed_bodies */
+    public function test_extract_without_expected_fields_is_malformed( array $body ) {
+        $this->stub_http( $this->ok( $body ) );
+        $result = ( new AI4D_Topics_API_Client() )->extract( 1, 'x' );
+        $this->assertSame( 'malformed_response', $result['error'] );
+        $this->assertSame( 'unavailable', $result['error_class'] );
+    }
+
+    public function malformed_bodies(): array {
+        return array(
+            'normalized string' => array( array( 'normalized' => 'x' ) ),
+            'unrelated'         => array( array( 'foo' => 1 ) ),
+        );
+    }
+
+    public function test_extract_guards_are_successes_with_no_topics() {
+        $client = new AI4D_Topics_API_Client();
+        $this->stub_http( $this->ok( array( 'normalized' => array() ) ) );
+        $r = $client->extract( 1, 'x' );
+        $this->assertNull( $r['error'] );
+        $this->assertSame( array(), $r['topics'] );
+        $this->assertNull( $r['error_class'] );
+        remove_all_filters( 'pre_http_request' );
+        $this->stub_http( $this->ok( array( 'taxonomy_version' => 'v' ) ) );
+        $r = $client->extract( 1, 'x' );
+        $this->assertNull( $r['error'] );
+        $this->assertSame( array(), $r['topics'] );
+        $this->assertSame( 'v', $r['taxonomy_version'] );
+    }
+
+    public function test_extract_non_string_taxonomy_version_becomes_null() {
+        $this->stub_http( $this->ok( array( 'normalized' => array(), 'taxonomy_version' => array( 'v' ) ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->extract( 1, 'x' );
+        $this->assertNull( $r['error'] );
+        $this->assertNull( $r['taxonomy_version'] );
+    }
+
+    public function test_taxonomy_drops_non_string_labels_and_keys() {
+        $this->stub_http( $this->ok( array( 'parents' => array( 'a' => array( 'x' ), 'b' => 'B' ), 'hierarchy' => array( 'l' => 5 ), 'version' => 3 ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_taxonomy();
+        $this->assertNull( $r['error'] );
+        $this->assertSame( array( array( 'slug' => 'b', 'label' => 'B' ) ), $r['payload']['topics'] );
+        $this->assertSame( array(), $r['payload']['hierarchy'] );
+        $this->assertNull( $r['payload']['version'] );
+    }
+
+    public function test_truncated_body_is_failed_call() {
+        $half = substr( wp_json_encode( array( 'normalized' => array( array( 'topic_id' => 'a', 'score' => 0.5 ) ), 'taxonomy_version' => 'v' ) ), 0, 40 );
+        $this->stub_http( $this->ok( $half ) );
+        $this->assertSame( 'malformed_response', ( new AI4D_Topics_API_Client() )->extract( 1, 'x' )['error'] );
+    }
+
+    /** @dataProvider error_class_cases */
+    public function test_error_class_mapping( bool $gateway, $response, string $expected ) {
+        if ( $gateway ) {
+            $this->use_gateway_mode();
+        }
+        $this->stub_http( $response );
+        $client = new AI4D_Topics_API_Client();
+        $this->assertSame( $expected, $client->extract( 1, 'x' )['error_class'] );
+        $this->assertSame( $expected, $client->get_taxonomy()['error_class'] );
+        $this->assertSame( $expected, $client->get_similar( 1 )['error_class'] );
+    }
+
+    public function error_class_cases(): array {
+        $gw = function ( int $status, array $error ) {
+            return array( 'response' => array( 'code' => $status ), 'headers' => array(), 'body' => wp_json_encode( array( 'error' => $error ) ) );
+        };
+        $html = function ( int $status ) {
+            return array( 'response' => array( 'code' => $status ), 'headers' => array(), 'body' => '<html>x</html>' );
+        };
+        return array(
+            'gw tool 400'       => array( true, $gw( 400, array( 'code' => 'TOOL_ERROR', 'tool_status' => 400 ) ), 'refused' ),
+            'gw tool 503'       => array( true, $gw( 502, array( 'code' => 'TOOL_ERROR', 'tool_status' => 503 ) ), 'unavailable' ),
+            'gw 404 html'       => array( true, $html( 404 ), 'unavailable' ),
+            'gw unauthorized'   => array( true, $gw( 401, array( 'code' => 'UNAUTHORIZED' ) ), 'unavailable' ),
+            'gw invalid'        => array( true, $gw( 422, array( 'code' => 'INVALID_REQUEST' ) ), 'unavailable' ),
+            'gw wp_error'       => array( true, new WP_Error( 'http_request_failed', 'x' ), 'unavailable' ),
+            'direct 400 json'   => array( false, array( 'response' => array( 'code' => 400 ), 'headers' => array(), 'body' => wp_json_encode( array( 'detail' => 'x' ) ) ), 'refused' ),
+            'direct 404 html'   => array( false, $html( 404 ), 'unavailable' ),
+            'direct 502'        => array( false, $html( 502 ), 'unavailable' ),
+            'direct wp_error'   => array( false, new WP_Error( 'http_request_failed', 'x' ), 'unavailable' ),
+        );
+    }
+
+    public function test_get_similar_gateway_request() {
+        $this->use_gateway_mode();
+        $this->stub_http( $this->ok( array( 'output' => array( 'results' => array() ) ) ) );
+        $client = new AI4D_Topics_API_Client();
+        $client->get_similar( 42 );
+        $this->assertSame( 'https://gw.example.com/api/v1/tools/topic-toolkit/similar-articles?platform=wordpress-opengov&article_id=42&k=8&exclude_same_group=true&max_per_group=1', $this->captured_request['url'] );
+        $args = $this->captured_request['args'];
+        $this->assertSame( 'GET', $args['method'] );
+        $this->assertSame( 'gk-test', $args['headers']['X-Gateway-Key'] );
+        $this->assertSame( 'identity', $args['headers']['Accept-Encoding'] );
+        $this->assertSame( 10, $args['timeout'] );
+        $client->get_similar( 42, array( 'min_percentile' => '95' ) );
+        $this->assertStringEndsWith( '&max_per_group=1&min_percentile=95', $this->captured_request['url'] );
+    }
+
+    public function test_get_similar_direct_request() {
+        update_option( 'ai4d_topics_settings', array( 'backend_url' => 'https://tk.example.com' ) );
+        $this->stub_http( $this->ok( array( 'results' => array() ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_similar( 42 );
+        $this->assertSame( 'https://tk.example.com/api/articles/wordpress-opengov/42/similar?k=8&exclude_same_group=true&max_per_group=1', $this->captured_request['url'] );
+        $this->assertNull( $r['error'] );
+        $this->assertSame( array(), $r['data']['items'] );
+    }
+
+    public function test_get_similar_parses_and_type_checks() {
+        $this->stub_http( $this->ok( array(
+            'profile' => 'p1', 'threshold' => 0.41, 'source_standard_clause' => true,
+            'results' => array(
+                array( 'article_id' => '17', 'score' => 0.9, 'group' => '759' ),
+                array( 'article_id' => 18, 'score' => 0.8, 'group' => 760 ),
+                array( 'article_id' => 19, 'score' => 0.7, 'group' => null ),
+                array( 'article_id' => 'x', 'score' => 0.6 ),
+                array( 'article_id' => array( 1 ), 'score' => 0.6 ),
+                array( 'article_id' => 20, 'score' => 'high' ),
+                array( 'article_id' => 21, 'score' => 0.5, 'group' => array( 1 ) ),
+                'junk',
+            ),
+        ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_similar( 1 );
+        $this->assertNull( $r['error'] );
+        $this->assertNull( $r['error_class'] );
+        $this->assertFalse( $r['not_found'] );
+        $this->assertSame( array(
+            array( 'id' => 17, 'score' => 0.9, 'group' => '759' ),
+            array( 'id' => 18, 'score' => 0.8, 'group' => '760' ),
+            array( 'id' => 19, 'score' => 0.7, 'group' => null ),
+        ), $r['data']['items'] );
+        $this->assertSame( 0.41, $r['data']['threshold'] );
+        $this->assertSame( 'p1', $r['data']['profile'] );
+        $this->assertTrue( $r['data']['source_standard_clause'] );
+
+        remove_all_filters( 'pre_http_request' );
+        $this->stub_http( $this->ok( array( 'threshold' => null, 'results' => array() ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_similar( 1 );
+        $this->assertNull( $r['data']['threshold'] );
+        $this->assertNull( $r['data']['profile'] );
+        $this->assertFalse( $r['data']['source_standard_clause'] );
+    }
+
+    public function test_get_similar_not_found() {
+        $this->use_gateway_mode();
+        $gw = function ( int $status, array $error ) {
+            return array( 'response' => array( 'code' => $status ), 'headers' => array(), 'body' => wp_json_encode( array( 'error' => $error ) ) );
+        };
+        $client = new AI4D_Topics_API_Client();
+        $this->stub_http( $gw( 502, array( 'source' => 'tool', 'code' => 'TOOL_ERROR', 'tool_status' => 404 ) ) );
+        $r = $client->get_similar( 1 );
+        $this->assertTrue( $r['not_found'] );
+        $this->assertNull( $r['data'] );
+        $this->assertSame( 'gateway_TOOL_ERROR_404', $r['error'] );
+
+        foreach ( array( 'OPERATION_NOT_FOUND', 'TOOL_NOT_FOUND' ) as $code ) {
+            remove_all_filters( 'pre_http_request' );
+            $this->stub_http( $gw( 404, array( 'source' => 'gateway', 'code' => $code ) ) );
+            $r = $client->get_similar( 1 );
+            $this->assertFalse( $r['not_found'], $code );
+            $this->assertSame( 'unavailable', $r['error_class'], $code );
+        }
+
+        update_option( 'ai4d_topics_settings', array( 'backend_url' => 'https://tk.example.com' ) );
+        remove_all_filters( 'pre_http_request' );
+        $this->stub_http( array( 'response' => array( 'code' => 404 ), 'headers' => array(), 'body' => wp_json_encode( array( 'detail' => 'none' ) ) ) );
+        $this->assertTrue( $client->get_similar( 1 )['not_found'] );
+        remove_all_filters( 'pre_http_request' );
+        $this->stub_http( array( 'response' => array( 'code' => 404 ), 'headers' => array(), 'body' => '<html>nope</html>' ) );
+        $this->assertFalse( $client->get_similar( 1 )['not_found'] );
+    }
+
+    public function test_get_similar_without_results_array_fails() {
+        $client = new AI4D_Topics_API_Client();
+        foreach ( array( array( 'count' => 0 ), array( 'results' => 'x' ) ) as $body ) {
+            remove_all_filters( 'pre_http_request' );
+            $this->stub_http( $this->ok( $body ) );
+            $r = $client->get_similar( 1 );
+            $this->assertSame( 'malformed_response', $r['error'] );
+            $this->assertSame( 'unavailable', $r['error_class'] );
+            $this->assertNull( $r['data'] );
+            $this->assertFalse( $r['not_found'] );
+        }
+    }
 }
