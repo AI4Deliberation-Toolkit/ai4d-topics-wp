@@ -12,6 +12,15 @@ class Test_Bootstrap extends WP_UnitTestCase {
         $this->assertSame( ai4d_topics_extractor(), ai4d_topics_extractor() );
         $this->assertSame( 10, has_action( 'transition_post_status', array( ai4d_topics_extractor(), 'on_transition_post_status' ) ) );
     }
+
+    public function test_deactivation_hook_registered() {
+        $this->assertNotFalse( has_action( 'deactivate_' . plugin_basename( AI4D_TOPICS_PLUGIN_FILE ), 'ai4d_topics_deactivate' ) );
+    }
+
+    public function test_runner_cron_hooks_registered() {
+        $this->assertTrue( has_action( 'ai4d_topics_runner' ) );
+        $this->assertTrue( has_action( 'ai4d_topics_daily' ) );
+    }
 }
 
 class Test_Migrations extends WP_UnitTestCase {

@@ -25,9 +25,9 @@ require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-consultations.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-extractor.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-lock.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-suggestions.php';
+require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-runner.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-renderer.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-admin.php';
-require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-retry-cron.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-bulk-reextract.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/uninstall-cleanup.php';
 
@@ -57,6 +57,9 @@ function ai4d_topics_bootstrap(): void {
     // Render
     add_filter( 'the_content', array( $renderer, 'filter_content' ), 20 );
     add_action( 'ai4d_topics_taxonomy_refresh', array( $renderer, 'refresh_taxonomy' ), 10, 0 );
+
+    // Background runner: triggers, cron events, settings saves (spec 6.5).
+    ( new AI4D_Topics_Runner() )->register_hooks();
 
     // Admin
     if ( is_admin() ) {
@@ -109,6 +112,21 @@ function ai4d_topics_bootstrap(): void {
     }
 }
 add_action( 'plugins_loaded', 'ai4d_topics_bootstrap' );
+
+/**
+ * Deactivation (spec 6.9): clear the three cron events, the run lock and the
+ * "toolkit unavailable" mark. Never throws.
+ */
+function ai4d_topics_deactivate(): void {
+    try {
+        AI4D_Topics_Runner::clear_events();
+        delete_option( AI4D_Topics_Lock::OPTION );
+        AI4D_Topics_Extractor::clear_toolkit_down();
+    } catch ( \Throwable $e ) {
+        error_log( 'ai4d-topics: deactivation cleanup failed: ' . $e->getMessage() );
+    }
+}
+register_deactivation_hook( __FILE__, 'ai4d_topics_deactivate' );
 
 /**
  * On-upgrade migrations.

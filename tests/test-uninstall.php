@@ -75,4 +75,24 @@ class Test_Uninstall extends WP_UnitTestCase {
         $this->assertFalse( get_option( 'ai4d_topics_bulk_ids', false ) );
         $this->assertFalse( get_option( 'ai4d_topics_bulk_progress', false ) );
     }
+
+    public function test_uninstall_removes_runner_options_down_mark_and_events() {
+        update_option( 'ai4d_topics_runner_lock', 'token|' . ( time() + 300 ), false );
+        update_option( 'ai4d_topics_runner_state', array( 'failures' => 2 ), false );
+        update_option( 'ai4d_topics_similar_refresh_at', time(), false );
+        set_transient( 'ai4d_topics_toolkit_down', time() + 300, 300 );
+        wp_schedule_single_event( time(), 'ai4d_topics_runner' );
+        wp_schedule_event( time(), 'daily', 'ai4d_topics_daily' );
+        wp_schedule_single_event( time() + 30, 'ai4d_topics_taxonomy_refresh' );
+
+        ai4d_topics_uninstall_cleanup( 'keep_meta' );
+
+        $this->assertFalse( get_option( 'ai4d_topics_runner_lock', false ) );
+        $this->assertFalse( get_option( 'ai4d_topics_runner_state', false ) );
+        $this->assertFalse( get_option( 'ai4d_topics_similar_refresh_at', false ) );
+        $this->assertFalse( get_transient( 'ai4d_topics_toolkit_down' ) );
+        $this->assertFalse( wp_next_scheduled( 'ai4d_topics_runner' ) );
+        $this->assertFalse( wp_next_scheduled( 'ai4d_topics_daily' ) );
+        $this->assertFalse( wp_next_scheduled( 'ai4d_topics_taxonomy_refresh' ) );
+    }
 }

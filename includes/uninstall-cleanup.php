@@ -17,6 +17,16 @@ function ai4d_topics_uninstall_cleanup( string $mode ): void {
     delete_option( 'ai4d_topics_bulk_progress' );
     delete_transient( 'ai4d_topics_taxonomy' );
 
+    // Background runner (0.2.0): lock, state, refresh marker, unavailable mark,
+    // and the three cron events. Names written out: uninstall.php loads no runner class.
+    delete_option( 'ai4d_topics_runner_lock' );
+    delete_option( 'ai4d_topics_runner_state' );
+    delete_option( 'ai4d_topics_similar_refresh_at' );
+    delete_transient( 'ai4d_topics_toolkit_down' );
+    foreach ( array( 'ai4d_topics_runner', 'ai4d_topics_daily', 'ai4d_topics_taxonomy_refresh' ) as $hook ) {
+        wp_clear_scheduled_hook( $hook );
+    }
+
     if ( $mode === 'remove_everything' ) {
         global $wpdb;
         $placeholders = implode( ',', array_fill( 0, count( AI4D_Topics_Extractor::POST_META_KEYS ), '%s' ) );
