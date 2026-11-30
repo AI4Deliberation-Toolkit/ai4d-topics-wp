@@ -53,6 +53,7 @@ class Test_Suggestions extends AI4D_Topics_Test_Case {
         delete_option( 'ai4d_topics_settings' );
         delete_option( 'ai4d_topics_similar_refresh_at' );
         delete_transient( 'ai4d_topics_toolkit_down' );
+        unregister_post_type( 'ogd_hidden' );
         parent::tearDown();
     }
 
@@ -200,5 +201,17 @@ class Test_Suggestions extends AI4D_Topics_Test_Case {
         $this->assertSame( 'earlier_error', get_post_meta( $id, '_ai4d_extraction_error', true ) );
         $this->assertFalse( AI4D_Topics_Extractor::toolkit_down() );
         $this->assertSame( '', get_post_meta( $id, '_ai4d_failed_hash', true ) );
+    }
+
+    public function test_missing_after_resend_includes_non_public_background_type() {
+        register_post_type( 'ogd_hidden', array( 'public' => false, 'show_ui' => true ) );
+        update_option( 'ai4d_topics_settings', array_merge( get_option( 'ai4d_topics_settings' ), array( 'background_post_types' => array( 'ogd_hidden' ) ) ) );
+        $id = self::factory()->post->create( array( 'post_type' => 'ogd_hidden', 'post_status' => 'publish', 'post_content' => 'Body.' ) );
+        $this->mark_sent( $id );
+        $this->client->answers = array( AI4D_Test_Similar_Client::not_found(), AI4D_Test_Similar_Client::not_found() );
+        $this->suggestions->refresh( $id );
+        $this->mark_sent( $id );
+        $this->assertSame( 'missing_after_resend', $this->suggestions->refresh( $id ) );
+        $this->assertContains( $id, AI4D_Topics_Suggestions::missing_after_resend_ids() );
     }
 }

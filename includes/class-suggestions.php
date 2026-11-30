@@ -150,7 +150,7 @@ class AI4D_Topics_Suggestions {
      */
     public static function missing_after_resend_ids(): array {
         $ids = get_posts( array(
-            'post_type'        => 'any',
+            'post_type'        => AI4D_Topics_Settings::processed_types(),
             'post_status'      => 'any',
             'posts_per_page'   => -1,
             'fields'           => 'ids',
