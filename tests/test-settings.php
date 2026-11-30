@@ -216,6 +216,36 @@ class Test_Settings extends WP_UnitTestCase {
         $this->assertSame( array( 'ogd_article' ), $s['background_post_types'] );
     }
 
+    private function store_unregistered_ogd_article(): void {
+        update_option( 'ai4d_topics_settings', array( 'background_post_types' => array( 'ogd_article' ) ) );
+        unregister_post_type( 'ogd_article' );
+    }
+
+    public function test_stored_background_type_is_kept_while_unregistered() {
+        $this->store_unregistered_ogd_article();
+        $s = AI4D_Topics_Settings::sanitize( array( 'background_post_types' => array( 'ogd_article', 'post' ) ) );
+        $this->assertSame( array( 'ogd_article' ), $s['background_post_types'] );
+    }
+
+    public function test_stored_unregistered_background_type_is_dropped_when_unticked() {
+        $this->store_unregistered_ogd_article();
+        $s = AI4D_Topics_Settings::sanitize( array( 'background_post_types' => array() ) );
+        $this->assertSame( array(), $s['background_post_types'] );
+        $s = AI4D_Topics_Settings::sanitize( array() );
+        $this->assertSame( array(), $s['background_post_types'] );
+    }
+
+    public function test_never_stored_unregistered_background_type_is_dropped() {
+        $this->store_unregistered_ogd_article();
+        $s = AI4D_Topics_Settings::sanitize( array( 'background_post_types' => array( 'ogd_article', 'other_gone' ) ) );
+        $this->assertSame( array( 'ogd_article' ), $s['background_post_types'] );
+    }
+
+    public function test_processed_types_still_excludes_unregistered_stored_type() {
+        $this->store_unregistered_ogd_article();
+        $this->assertNotContains( 'ogd_article', AI4D_Topics_Settings::processed_types() );
+    }
+
     public function test_skip_titles_from_textarea() {
         $s = AI4D_Topics_Settings::sanitize( array( 'skip_titles' => "Γενικές Παρατηρήσεις\r\n\r\n  Γενικά σχόλια \n" ) );
         $this->assertSame( array( 'Γενικές Παρατηρήσεις', 'Γενικά σχόλια' ), $s['skip_titles'] );

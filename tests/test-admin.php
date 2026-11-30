@@ -769,4 +769,11 @@ class Test_Admin extends AI4D_Topics_Test_Case {
         $this->assertStringContainsString( 'eligible article', $row( 'send_titles' ) );
         $this->assertStringNotContainsString( 'eligible article', $row( 'skip_titles' ) );
     }
+
+    public function test_settings_page_shows_stored_unregistered_background_type_ticked() {
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'background_post_types' => array( 'ogd_gone' ) ) ) );
+        $output = $this->render_page();
+        $this->assertMatchesRegularExpression( '/background_post_types\]\[\]"\s+value="ogd_gone"\s+checked=\'checked\'/', $output );
+        $this->assertStringContainsString( '(not registered right now; kept)', $output );
+    }
 }

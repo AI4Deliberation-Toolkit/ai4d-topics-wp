@@ -196,6 +196,13 @@ class AI4D_Topics_Admin {
                                         <?php echo esc_html( $type_label ); ?> <code><?php echo esc_html( $type ); ?></code>
                                     </label><br>
                                 <?php endforeach; ?>
+                                <?php foreach ( $this->unregistered_background_types( $settings ) as $type ): ?>
+                                    <label>
+                                        <input type="checkbox" name="ai4d_topics_settings[background_post_types][]"
+                                               value="<?php echo esc_attr( $type ); ?>" checked='checked' />
+                                        <code><?php echo esc_html( $type ); ?></code> <em>(not registered right now; kept)</em>
+                                    </label><br>
+                                <?php endforeach; ?>
                                 <p class="description">Processed only by the background runner, never on save (e.g. OpenGov articles).</p>
                                 <?php $this->render_eligible_note(); ?>
                             </td>
@@ -337,6 +344,17 @@ class AI4D_Topics_Admin {
                 continue;
             }
             $out[ $type ] = (string) ( $obj->labels->name ?? $type );
+        }
+        return $out;
+    }
+
+    /** Stored background types whose post type is not registered right now. */
+    private function unregistered_background_types( array $settings ): array {
+        $out = array();
+        foreach ( (array) $settings['background_post_types'] as $type ) {
+            if ( is_string( $type ) && $type !== '' && ! post_type_exists( $type ) ) {
+                $out[] = $type;
+            }
         }
         return $out;
     }

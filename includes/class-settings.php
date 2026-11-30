@@ -227,12 +227,19 @@ class AI4D_Topics_Settings {
             $merged[ $flag ] = (bool) $merged[ $flag ];
         }
 
-        // background_post_types: registered post-type keys only, never the inline type
-        $types = is_array( $merged['background_post_types'] ) ? $merged['background_post_types'] : array();
-        $keep  = array();
+        // background_post_types: registered post-type keys, plus ones already stored
+        // while unregistered (a plugin deactivated for a while; every use skips
+        // unregistered types). Never the inline type.
+        $types  = is_array( $merged['background_post_types'] ) ? $merged['background_post_types'] : array();
+        $stored_types = is_array( $stored['background_post_types'] ?? null ) ? $stored['background_post_types'] : array();
+        $stored_types = array_map( function ( $t ) {
+            return is_scalar( $t ) ? sanitize_key( (string) $t ) : '';
+        }, $stored_types );
+        $keep   = array();
         foreach ( $types as $type ) {
             $type = is_scalar( $type ) ? sanitize_key( (string) $type ) : '';
-            if ( $type !== '' && $type !== $merged['post_type'] && post_type_exists( $type ) ) {
+            if ( $type !== '' && $type !== $merged['post_type']
+                && ( post_type_exists( $type ) || in_array( $type, $stored_types, true ) ) ) {
                 $keep[] = $type;
             }
         }
