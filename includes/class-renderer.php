@@ -270,6 +270,26 @@ class AI4D_Topics_Renderer {
         }
     }
 
+    /**
+     * Topics block for a post, or '' (none stored, malformed, nothing above the
+     * threshold). Reads post meta and the cached taxonomy only.
+     */
+    private function topics_html( WP_Post $post, array $settings ): string {
+        $raw = get_post_meta( $post->ID, '_ai4d_topics', true );
+        if ( empty( $raw ) ) {
+            return '';
+        }
+        $topics = json_decode( $raw, true );
+        if ( ! is_array( $topics ) ) {
+            return '';
+        }
+        return $this->build_html( $topics, $this->load_taxonomy(), $settings );
+    }
+
+    /**
+     * Inline type: topics above the text, similar articles after it (priority 20,
+     * after wpautop and shortcodes, so no markup rules are needed).
+     */
     public function filter_content( $content ) {
         if ( ! is_string( $content ) ) {
             return $content;
@@ -287,32 +307,145 @@ class AI4D_Topics_Renderer {
                 return $content;
             }
 
-            $raw = get_post_meta( $post->ID, '_ai4d_topics', true );
-            if ( empty( $raw ) ) {
-                return $content;
-            }
-
-            $topics = json_decode( $raw, true );
-            if ( ! is_array( $topics ) ) {
-                return $content;
-            }
-
-            $taxonomy = $this->load_taxonomy();
-            $html     = $this->build_html( $topics, $taxonomy, $settings );
-
-            if ( $html === '' ) {
-                return $content;
-            }
-
             // Topics always render above the article body so they sit just under
             // the title/byline (which most themes render outside the_content).
-            return $html . $content;
+            return $this->topics_html( $post, $settings ) . $content . $this->build_similar_html( $post, $settings );
 
         } catch ( \Throwable $e ) {
             // Safety invariant: render-path never breaks the page.
             $this->log_render_error( (int) ( $post->ID ?? 0 ), 'renderer exception: ' . $e->getMessage() );
             return $content;
         }
+    }
+
+    /**
+     * Background types (priority 9, before the OpenGov plugin's filter and
+     * wpautop): topics . content . similar. Only the two fragments built here
+     * are made single-line and bracket-safe; $content is returned as it came.
+     */
+    public function filter_content_background( $content ) {
+        if ( ! is_string( $content ) ) {
+            return $content;
+        }
+        $post = null;
+        try {
+            $post = $GLOBALS['post'] ?? null;
+            if ( ! $this->is_main_article( $post ) ) {
+                return $content;
+            }
+
+            $settings = AI4D_Topics_Settings::get_all();
+
+            if ( $post->post_type === $settings['post_type']
+                || ! in_array( $post->post_type, AI4D_Topics_Settings::processed_types( $settings ), true ) ) {
+                return $content;
+            }
+
+            $before = self::shortcode_safe( $this->topics_html( $post, $settings ) );
+            $after  = self::shortcode_safe( $this->build_similar_html( $post, $settings ) );
+            return $before . $content . $after;
+
+        } catch ( \Throwable $e ) {
+            $this->log_render_error( (int) ( $post->ID ?? 0 ), 'renderer exception: ' . $e->getMessage() );
+            return $content;
+        }
+    }
+
+    /**
+     * Keep a fragment of our own markup from being touched by later filters:
+     * brackets become entities (no shortcode can run) and newlines go (no
+     * wpautop line breaks).
+     */
+    public static function shortcode_safe( string $html ): string {
+        return str_replace(
+            array( '[', ']', "\r", "\n" ),
+            array( '&#91;', '&#93;', '', '' ),
+            $html
+        );
+    }
+
+    /**
+     * The "similar articles" block from stored suggestions (post meta only,
+     * no HTTP), or ''. Never throws.
+     */
+    public function build_similar_html( WP_Post $post, array $settings ): string {
+        try {
+            if ( empty( $settings['similar_show'] ) ) {
+                return '';
+            }
+            $stored = AI4D_Topics_Suggestions::get( $post->ID );
+            if ( $stored === null || ! isset( $stored['threshold'] ) || $stored['threshold'] === null
+                || ! is_array( $stored['items'] ?? null ) ) {
+                return '';
+            }
+
+            $limit   = max( 1, (int) $settings['similar_count'] );
+            $types   = AI4D_Topics_Settings::processed_types( $settings );
+            $current = (string) get_post_meta( $post->ID, '_ai4d_group', true );
+            $items   = array();
+
+            foreach ( $stored['items'] as $item ) {
+                if ( count( $items ) >= $limit ) {
+                    break;
+                }
+                if ( ! is_array( $item ) || ! isset( $item['id'] ) || ! is_numeric( $item['id'] ) ) {
+                    continue;
+                }
+                $id = (int) $item['id'];
+                if ( $id === $post->ID ) {
+                    continue;
+                }
+                $other = get_post( $id );
+                if ( ! $other instanceof WP_Post
+                    || $other->post_status !== 'publish'
+                    || post_password_required( $other )
+                    || $other->post_password !== ''
+                    || ! in_array( $other->post_type, $types, true )
+                    || AI4D_Topics_Extractor::article_text( $other ) === ''
+                    || AI4D_Topics_Settings::is_skip_title( (string) $other->post_title, $settings ) ) {
+                    continue;
+                }
+                // The toolkit's stored group can be stale; the live one decides.
+                $other_group = (string) get_post_meta( $id, '_ai4d_group', true );
+                if ( $current !== '' && $other_group === $current ) {
+                    continue;
+                }
+                $items[] = $this->similar_item_html( $other, $item['group'] ?? null );
+            }
+
+            if ( empty( $items ) ) {
+                return '';
+            }
+
+            $header_text = (string) ( $settings['similar_header_text'] ?? '' );
+            $header      = '';
+            if ( $header_text !== '' ) {
+                $disclosure = (string) ( $settings['display_ai_disclosure_text'] ?? '' );
+                $header     = '<h3 class="ai4d-topics-header">' . esc_html( $header_text )
+                    . ( $disclosure !== '' ? ' <span class="ai4d-topics-ai-disclosure">' . esc_html( $disclosure ) . '</span>' : '' )
+                    . '</h3>';
+            }
+
+            return '<div class="ai4d-similar-block">' . $header
+                 . '<ul class="ai4d-similar-list">' . implode( '', $items ) . '</ul></div>';
+        } catch ( \Throwable $e ) {
+            $this->log_render_error( (int) $post->ID, 'similar render exception: ' . $e->getMessage() );
+            return '';
+        }
+    }
+
+    private function similar_item_html( WP_Post $other, $group ): string {
+        $html = '<li class="ai4d-similar-item"><a href="' . esc_url( get_permalink( $other ) ) . '">'
+              . esc_html( get_the_title( $other ) ) . '</a>';
+
+        if ( is_scalar( $group ) && (int) $group > 0 ) {
+            $consultation = get_post( (int) $group );
+            if ( $consultation instanceof WP_Post && $consultation->post_status === 'publish' ) {
+                $html .= '<span class="ai4d-similar-consultation">Διαβούλευση: '
+                       . esc_html( get_the_title( $consultation ) ) . '</span>';
+            }
+        }
+        return $html . '</li>';
     }
 
     /**

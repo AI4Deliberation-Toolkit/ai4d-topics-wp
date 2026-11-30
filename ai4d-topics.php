@@ -55,6 +55,7 @@ function ai4d_topics_bootstrap(): void {
     add_action( 'transition_post_status', array( $extractor, 'on_transition_post_status' ), 10, 3 );
 
     // Render
+    add_filter( 'the_content', array( $renderer, 'filter_content_background' ), 9 );
     add_filter( 'the_content', array( $renderer, 'filter_content' ), 20 );
     add_action( 'ai4d_topics_taxonomy_refresh', array( $renderer, 'refresh_taxonomy' ), 10, 0 );
 

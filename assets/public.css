@@ -37,3 +37,27 @@
 .ai4d-topics-compact .ai4d-topics-leaves {
     color: #444;
 }
+.ai4d-similar-block {
+    margin-top: 2em;
+    padding: 1em 1.25em;
+    border-top: 1px solid #e0e0e0;
+}
+.ai4d-similar-block .ai4d-topics-header {
+    margin: 0 0 0.5em;
+    font-size: 1.05em;
+}
+.ai4d-similar-list {
+    margin: 0;
+    padding-left: 1em;
+}
+.ai4d-similar-list .ai4d-similar-item {
+    margin: 0.4em 0;
+}
+.ai4d-similar-consultation {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.85em;
+    color: #666;
+}
