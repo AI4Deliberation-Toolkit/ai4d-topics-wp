@@ -40,7 +40,7 @@ class AI4D_Topics_Bulk_Reextract {
     private function base_query_args(): array {
         $settings = AI4D_Topics_Settings::get_all();
         $args = array(
-            'post_type'      => $settings['post_type'],
+            'post_type'      => AI4D_Topics_Settings::processed_types( $settings ),
             'post_status'    => $settings['allowed_statuses'],
             'posts_per_page' => -1,
             'fields'         => 'ids',
@@ -100,6 +100,9 @@ class AI4D_Topics_Bulk_Reextract {
      * excluded posts are never enqueued or touched. should_process() inside run()
      * remains the authoritative run-time re-check.
      *
+     * Candidates cover the inline type and the registered background types, then
+     * pass should_process( $id, false ) (decision 22).
+     *
      * Note: should_process()'s configured check is intentionally NOT mirrored here.
      * With an unconfigured connection this still returns the full eligible set, which
      * run() then skips per post — so a count derived from this set would overstate
@@ -135,7 +138,16 @@ class AI4D_Topics_Bulk_Reextract {
             );
         }
 
-        return array_map( 'intval', get_posts( $args ) );
+        // Shared eligibility (empty body, skip titles, ...), the same function
+        // the runner and the send use. The connection check stays out of the
+        // list (decision 22), so an unconfigured site still previews.
+        $ids = array();
+        foreach ( get_posts( $args ) as $id ) {
+            if ( $this->extractor->should_process( (int) $id, false ) === null ) {
+                $ids[] = (int) $id;
+            }
+        }
+        return $ids;
     }
 
     /**
@@ -231,6 +243,24 @@ class AI4D_Topics_Bulk_Reextract {
      *   anything else    -> failed
      */
     public function process_step(): array {
+        $token = AI4D_Topics_Lock::acquire();
+        if ( $token === null ) {
+            // The background runner (or Run now) holds the lock: process nothing,
+            // the page waits 5 s and asks again.
+            $busy         = $this->get_progress();
+            $busy['busy'] = true;
+            return $busy;
+        }
+        try {
+            $p         = $this->run_step();
+            $p['busy'] = false;
+            return $p;
+        } finally {
+            AI4D_Topics_Lock::release( $token );
+        }
+    }
+
+    private function run_step(): array {
         $p = $this->get_progress();
         if ( $p['status'] !== 'running' ) {
             return $p;
@@ -429,6 +459,8 @@ class AI4D_Topics_Bulk_Reextract {
                 </div>
 
                 <p><a href="<?php echo esc_url( admin_url( 'tools.php?page=ai4d-topics-log' ) ); ?>">View event log</a></p>
+
+                <?php AI4D_Topics_Runner_Status::render_section(); ?>
             </div>
             <?php
         } catch ( \Throwable $e ) {

@@ -26,6 +26,7 @@ require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-extractor.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-lock.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-suggestions.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-runner.php';
+require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-runner-status.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-renderer.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-admin.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-bulk-reextract.php';
@@ -77,6 +78,10 @@ function ai4d_topics_bootstrap(): void {
         add_action( 'wp_ajax_ai4d_topics_bulk_step', array( $bulk, 'ajax_step' ) );
         add_action( 'wp_ajax_ai4d_topics_bulk_cancel', array( $bulk, 'ajax_cancel' ) );
 
+        $status = new AI4D_Topics_Runner_Status();
+        add_action( 'wp_ajax_ai4d_topics_runner_now', array( $status, 'ajax_run_now' ) );
+        add_action( 'admin_post_' . AI4D_Topics_Runner_Status::ACTION_RETRY, array( $status, 'handle_retry_failed_and_redirect' ) );
+
         add_action( 'admin_enqueue_scripts', function ( $hook ) use ( $bulk ) {
             // Scope the bulk JS to its own Tools screen only.
             if ( $hook !== 'tools_page_' . AI4D_Topics_Bulk_Reextract::PAGE_SLUG ) {
@@ -93,6 +98,17 @@ function ai4d_topics_bootstrap(): void {
                 'ajaxurl'  => admin_url( 'admin-ajax.php' ),
                 'nonce'    => wp_create_nonce( AI4D_Topics_Bulk_Reextract::NONCE ),
                 'progress' => $bulk->get_progress(),
+            ) );
+            wp_enqueue_script(
+                'ai4d-topics-runner',
+                plugins_url( 'assets/runner.js', AI4D_TOPICS_PLUGIN_FILE ),
+                array( 'jquery' ),
+                AI4D_TOPICS_VERSION,
+                true
+            );
+            wp_localize_script( 'ai4d-topics-runner', 'AI4DRunner', array(
+                'ajaxurl' => admin_url( 'admin-ajax.php' ),
+                'nonce'   => wp_create_nonce( AI4D_Topics_Runner_Status::NONCE_RUN_NOW ),
             ) );
         } );
     }

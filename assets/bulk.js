@@ -6,6 +6,7 @@
     if ( typeof AI4DBulk === 'undefined' ) { return; }
 
     var MAX_RETRIES = 3;
+    var BUSY_WAIT_MS = 5000;
     var retries = 0;
     var running = false;
 
@@ -48,6 +49,12 @@
                     return;
                 }
                 retries = 0;
+                if ( res.data.busy ) {
+                    // The background runner holds the lock: wait, don't re-post at once.
+                    status( 'Waiting for the background sending to finish a step...' );
+                    setTimeout( loop, BUSY_WAIT_MS );
+                    return;
+                }
                 render( res.data );
                 if ( res.data.status === 'running' ) {
                     loop();

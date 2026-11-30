@@ -51,6 +51,7 @@ class Test_Bulk_Reextract extends WP_UnitTestCase {
         delete_option( 'ai4d_topics_settings' );
         delete_option( 'ai4d_topics_bulk_ids' );
         delete_option( 'ai4d_topics_bulk_progress' );
+        delete_option( AI4D_Topics_Lock::OPTION );
         parent::tearDown();
     }
 
@@ -369,5 +370,75 @@ class Test_Bulk_Reextract extends WP_UnitTestCase {
 
         // The concurrent cancel must win: status stays 'cancelled', not resurrected to done/running.
         $this->assertSame( 'cancelled', $bulk->get_progress()['status'] );
+    }
+
+    // ---- shared eligibility and the run lock (Task 10) ----
+
+    public function test_build_id_set_uses_shared_eligibility() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array(
+            'background_post_types' => array( 'ogd_article' ),
+            'skip_titles'           => array( 'General remarks' ),
+        ) ) );
+
+        $ogd     = $this->factory->post->create( array( 'post_type' => 'ogd_article', 'post_status' => 'publish', 'post_content' => 'Body' ) );
+        $post    = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body' ) );
+        $empty   = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => '' ) );
+        $skipped = $this->factory->post->create( array( 'post_status' => 'publish', 'post_title' => 'General  REMARKS', 'post_content' => 'Body' ) );
+
+        $ids = ( new AI4D_Topics_Bulk_Reextract() )->build_id_set( 'all' );
+        unregister_post_type( 'ogd_article' );
+
+        $this->assertContains( $ogd, $ids );
+        $this->assertContains( $post, $ids );
+        $this->assertNotContains( $empty, $ids );
+        $this->assertNotContains( $skipped, $ids );
+    }
+
+    public function test_step_with_lock_held_answers_busy_and_processes_nothing() {
+        $a = $this->factory->post->create( array( 'post_status' => 'publish' ) );
+        $extractor = new Mock_Bulk_Extractor();
+        $bulk      = new AI4D_Topics_Bulk_Reextract( $extractor );
+        $bulk->start( 'all' );
+
+        $token = AI4D_Topics_Lock::acquire();
+        $this->assertNotNull( $token );
+        $p = $bulk->process_step();
+        AI4D_Topics_Lock::release( $token );
+
+        $this->assertTrue( $p['busy'] );
+        $this->assertSame( 'running', $p['status'] );
+        $this->assertSame( 0, $p['cursor'] );
+        $this->assertSame( array(), $extractor->processed );
+
+        // The lock was not ours to release: it is free again only after our release.
+        $p = $bulk->process_step();
+        $this->assertFalse( $p['busy'] );
+        $this->assertSame( array( $a ), $extractor->processed );
+    }
+
+    public function test_step_releases_lock() {
+        $this->factory->post->create( array( 'post_status' => 'publish' ) );
+        $bulk = new AI4D_Topics_Bulk_Reextract( new Mock_Bulk_Extractor() );
+        $bulk->start( 'all' );
+        $bulk->process_step();
+        $this->assertFalse( AI4D_Topics_Lock::held() );
+    }
+
+    public function test_step_releases_lock_when_run_throws() {
+        $this->factory->post->create( array( 'post_status' => 'publish' ) );
+        $extractor = new class() extends AI4D_Topics_Extractor {
+            public function run( int $post_id, string $source = 'save' ): string {
+                throw new RuntimeException( 'boom' );
+            }
+        };
+        $bulk = new AI4D_Topics_Bulk_Reextract( $extractor );
+        $bulk->start( 'all' );
+        try {
+            $bulk->process_step();
+        } catch ( RuntimeException $e ) {
+            // The ajax wrapper catches this; the lock must be free anyway.
+        }
+        $this->assertFalse( AI4D_Topics_Lock::held() );
     }
 }
