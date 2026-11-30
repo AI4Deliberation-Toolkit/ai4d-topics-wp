@@ -20,11 +20,13 @@
 #     HTTP request WordPress makes to wp-content/sandbox-http.log.
 #   - Never connect wordpress, cli, db or fake-toolkit to another network.
 #
-#   docker compose --profile cli pull # the only internet use; before starting
-#   ./setup.sh                        # start, check, install WordPress (prints the admin password once)
-#   ./check-sandbox.sh                # must pass before every use
-#   docker compose run --rm cli wp …  # WP-CLI (sees ../../build at /build)
-#   docker compose down               # stop (keeps volumes); add -v to wipe
+#   ./setup.sh --pull     # pull the pinned images (the only internet use),
+#                         # then config check, up, live check, install, full check
+#   ./setup.sh            # the same without pulling (nothing is ever pulled implicitly)
+#   ./check-sandbox.sh    # must pass before every use; stops the project on failure
+#   ./wp.sh …             # WP-CLI after the check (the cli sees ../../build at /build)
+#   docker compose -p ai4d-wp-sandbox down      # stop (keeps volumes); add -v to wipe
+# Admin password: .admin-password next to this file (mode 600, gitignored).
 
 name: ai4d-wp-sandbox
 

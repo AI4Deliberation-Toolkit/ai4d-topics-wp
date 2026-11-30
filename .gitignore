@@ -34,3 +34,6 @@ CLAUDE.local.md
 /dev/fake-toolkit/seen.json
 /dev/fake-toolkit/access.log
 /dev/fake-toolkit/mode.txt
+
+# Local sandbox WordPress admin password (dev/wp-local/setup.sh writes it, mode 600)
+/dev/wp-local/.admin-password
