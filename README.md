@@ -9,6 +9,8 @@ WordPress plugin that calls the AI4D topic-extraction backend on article publish
 - WordPress ≥ 5.0
 - PHP ≥ 7.4
 - A reachable topic toolkit exposing `POST /api/topics/extract-conversation` and `GET /api/topics` (direct mode), or the AI4D gateway with the toolkit registered as `topic-toolkit` (`POST /api/v1/tools/topic-toolkit/extract`, `GET /api/v1/tools/topic-toolkit/taxonomy`).
+- For similar articles: the toolkit's `GET /api/articles/wordpress-opengov/{id}/similar` (direct mode), or the gateway's `GET /api/v1/tools/topic-toolkit/similar-articles` (the gateway's registry must allow that read for the platform).
+- A working WP-Cron, when any switch of [Consultations and similar articles](#consultations-and-similar-articles) is on.
 
 ## Install (production)
 
@@ -101,6 +103,78 @@ Keys are write-only: the settings page never shows a stored key, only whether on
 Both groups of settings are kept whichever mode is selected, so switching never clears a URL or a key, and it applies from the next call (even in the middle of a bulk run). With the gateway selected but its URL or key empty, extraction is skipped with `gateway_not_configured`; it never falls back to direct.
 
 **The way back:** select **Direct to the toolkit** and save. Nothing has to be re-entered.
+
+## Consultations and similar articles
+
+New in 0.2.0. Every switch below is **off** after an upgrade: with them off the plugin sends exactly what 0.1.12 sent, schedules no background work and shows nothing new. Only the safety nets are on from the upgrade (a save never fails because of the plugin; the "toolkit unavailable" pause; pages and saves never fetch the topic list themselves).
+
+### Settings
+
+Settings → AI4D Topics, section "Consultations and similar articles":
+
+| Setting | Default | Notes |
+|---|---|---|
+| Send consultation | off | Send the consultation (`group`) each article belongs to, so suggestions can leave out the article's own consultation. Key `send_groups` |
+| Send titles | off | Send the post title (`title`) with the text. Switch on only after the toolkit profile is rebuilt from title and body. Key `send_titles` |
+| Background post types | (none) | Post types sent **only** by the background runner, never on save (the pilot: `ogd_article`). A type that is stored but not registered right now (its plugin deactivated) is kept and shown as "not registered right now; kept"; it is skipped until it is registered again. The inline Post type can't be one of them. Key `background_post_types` |
+| Consultation tag | `deliberation` | Tag slug marking posts that are consultations; the Query Loop in such a post defines its articles. Key `consultation_tag` |
+| Skip titles | (none) | One title per line. Articles with these titles are never sent and never suggested; case, Greek accents and spacing are ignored. Key `skip_titles` |
+| Show similar articles | off | Show the "similar articles" block under each article. Key `similar_show` |
+| Items shown | 3 | 1-5. Key `similar_count` |
+| Block heading | `Σχετικά άρθρα από άλλες διαβουλεύσεις` | Plain text; followed by the AI-disclosure label. Key `similar_header_text` |
+| Minimum percentile | Toolkit default | `90`, `95`, `99` or `99.9`, forwarded as `min_percentile`. For tuning only. Key `similar_min_percentile` |
+
+Next to Send consultation, Send titles and Background post types the page shows how many articles are eligible; changing one of them re-sends those articles in the background. After saving, a notice says how many articles are now out of date.
+
+**Which consultation an article belongs to:** its parent post, if it has one (OpenGov articles: the `ogd_deliberation`); otherwise the published post tagged with the consultation tag whose Query Loop lists it. An article listed by two consultations gets no consultation and is listed as ambiguous in the status view. A Query Loop that doesn't narrow the list (no tag, category, author, search or post filter: "latest posts") is not used and is flagged.
+
+**The background runner** is active as soon as one switch is on (Send consultation, Send titles, Show similar articles, or a background post type). It sends articles that are out of date (never sent, or their text, title or consultation changed) one at a time, then refreshes their similar-article suggestions. It runs on WP-Cron only when something changed, plus once a day. A pass stops starting calls 45 s after its request began. It does not send while Dry-run is on or the active connection isn't configured. Suggestions are fetched while the runner is active even with Show similar articles off, so they can be reviewed in the metabox first; "Re-extract" in the metabox also fetches them, with every switch off.
+
+**The block** appears under the article text only when Show similar articles is on, the toolkit has set a default threshold (until it has, nothing shows), and at least one suggested article is still published, of a processed type, not skipped and not in the same consultation. Each item links to the article and names its consultation. Pages never call the toolkit; they read what the runner stored.
+
+### Switching on (in this order, at a quiet time)
+
+1. **Skip titles, background types, consultations:** set Skip titles (the pilot: `Γενικές Παρατηρήσεις`, `Γενικά σχόλια`), tick `ogd_article` under Background post types, and switch on Send consultation. Save. Watch the status view: every eligible article goes through in the background (on the pilot about 98 articles, roughly 10-30 minutes). The consultations table should show plausible member counts and no ambiguous articles. Review the suggestions in a few metaboxes.
+2. **Titles (later):** once the toolkit's title + body profile is built and active, switch on Send titles. Every article is re-sent in the background.
+3. **Show the block:** once the toolkit's default threshold is set, switch on Show similar articles.
+
+Each step is undone by switching its setting off: sending stops, the block disappears. Stored meta is harmless and stays.
+
+### Status view
+
+Tools → AI4D Topics Bulk, section "Background sending":
+
+- whether the runner is active, and if not, why (no switch on, Dry-run, connection not configured);
+- the last pass (time, status, sent, failed, skipped, suggestions refreshed) and the next scheduled run;
+- any pause: sending paused until, toolkit marked unavailable until, suggestions paused until;
+- out of date (and how many are waiting for a retry), refused, "(possible systemic refusal)" while the runner suspects one, suggestions refreshed (count, time);
+- **Run now**: runs passes from the browser (same code, same lock) until nothing is out of date, for hosts where WP-Cron stalls. It stops with a message on a pass that makes no progress, a pause, or a lock held elsewhere;
+- **Retry failed**: clears the refused and retry-waiting marks on all articles and the sending pause (not the 5-minute "toolkit unavailable" mark), and schedules a pass;
+- the consultations table (ID, title, kind: Query Loop or parent, articles, warning), ambiguous articles, articles sent but with no similarity row at the toolkit, and the last errors from the log.
+
+**Failures.** A timeout, connection error, 5xx or proxy page marks the toolkit unavailable for 5 minutes (saves in that time record `toolkit_unavailable` without calling it) and gives the article a retry after 5 min, 30 min, 2 h, then daily; 3 failures in a row pause sending for 15 minutes. A refusal (the toolkit's own 4xx) is not retried until the article changes; 3 refusals in a row that aren't the same articles as last time are treated as a possible systemic refusal: their refusals are cleared and sending pauses (15 min, then 1 h, then 6 h).
+
+### Reason codes
+
+New in the log, the metabox and the posts column:
+
+- `plugin_error`: an error inside the plugin while sending; the save went through and the article's topics are kept. The log row says what failed.
+- `toolkit_unavailable`: a save didn't call the toolkit because it was marked unavailable after a failed call less than 5 minutes ago; topics kept. The runner re-sends the article when the toolkit answers (with the runner off: Re-extract).
+- `skipped: empty_body`: nothing left to send after removing markup (only while the runner is active).
+- `skipped: title_skipped`: the title is in Skip titles (only while the runner is active).
+
+### Runner log rows
+
+In Tools → AI4D Topics Log:
+
+- `runner`: one row per pass that sent, failed or refreshed something: `sent N, failed N, skipped N, suggestions N`. Successes and skips in a pass get no row of their own; each failure still does (`failure`).
+- `warning`: `runner_no_progress: …` (work was due but no call could start; next pass in 15 min); `runner: 3 failures in a row, paused 15 min`; `runner: N articles refused in a row (…), possible systemic refusal; …`; `runner: articles … refused individually; kept as refused`; `similar-articles call failed…; suggestions paused N min` (one row per pause).
+- `failure`: `runner_crashed (article N)`: a pass found that a call on that article never finished (PHP was killed); the article gets its next retry time.
+- `runner_error`: `runner pass failed (N in a row): …`, or an error in a trigger or in the runner's own bookkeeping.
+
+### WP-Cron must run
+
+The runner, the daily refresh and the topic-list refresh are WP-Cron events. WP-Cron runs on page visits, so a site with traffic needs nothing; on a quiet site, or with `DISABLE_WP_CRON` set, a system cron must call `wp-cron.php` (or `wp cron event run --due-now`). Check Tools → Site Health: a "scheduled event has failed" or "is late" message, or a failed loopback request, means the runner won't run on its own. The status view's "Next scheduled run" staying in the past says the same; **Run now** works meanwhile.
 
 ## Bulk re-extract
 
