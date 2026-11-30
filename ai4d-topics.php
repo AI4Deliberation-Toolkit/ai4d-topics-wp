@@ -21,6 +21,7 @@ define( 'AI4D_TOPICS_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-settings.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-log.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-api-client.php';
+require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-consultations.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-extractor.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-renderer.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-admin.php';

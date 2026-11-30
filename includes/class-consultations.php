@@ -1,0 +1,218 @@
+<?php
+/**
+ * Works out which consultation an article belongs to (spec 6.3).
+ *
+ * Read-only: queries posts, never writes. Members are computed once per
+ * request (or until reset()) and never cached persistently.
+ */
+class AI4D_Topics_Consultations {
+
+    /** @var ?array */
+    private static $memo = null;
+
+    public static function reset(): void {
+        self::$memo = null;
+    }
+
+    /**
+     * @return array{consultations: array<int, array{title: string, kind: string, members: int[], warning: ?string}>, owner: array<int, int[]>}
+     */
+    public static function members(): array {
+        if ( self::$memo !== null ) {
+            return self::$memo;
+        }
+
+        $consultations = array();
+        $owner         = array();
+
+        try {
+            $settings = AI4D_Topics_Settings::get_all();
+            $type     = (string) $settings['post_type'];
+            $tag      = (string) $settings['consultation_tag'];
+
+            if ( $tag !== '' && $type !== '' && post_type_exists( $type ) ) {
+                $ids = get_posts( array(
+                    'post_type'        => $type,
+                    'post_status'      => 'publish',
+                    'posts_per_page'   => -1,
+                    'fields'           => 'ids',
+                    'orderby'          => 'ID',
+                    'order'            => 'ASC',
+                    'no_found_rows'    => true,
+                    'suppress_filters' => true,
+                    'tax_query'        => array(
+                        array( 'taxonomy' => 'post_tag', 'field' => 'slug', 'terms' => array( $tag ) ),
+                    ),
+                ) );
+
+                foreach ( $ids as $cid ) {
+                    $cid     = (int) $cid;
+                    $post    = get_post( $cid );
+                    $entry   = array(
+                        'title'   => $post ? (string) $post->post_title : '',
+                        'kind'    => 'query_loop',
+                        'members' => array(),
+                        'warning' => null,
+                    );
+                    try {
+                        $result           = self::lookup( $post ? (string) $post->post_content : '', $type );
+                        $entry['members'] = array_values( array_diff( $result['members'], array( $cid ) ) );
+                        $entry['warning'] = $result['warning'];
+                    } catch ( \Throwable $e ) {
+                        $entry['members'] = array();
+                        $entry['warning'] = 'builder_unavailable';
+                    }
+                    $consultations[ $cid ] = $entry;
+                    foreach ( $entry['members'] as $member ) {
+                        $owner[ $member ][] = $cid;
+                    }
+                }
+            }
+        } catch ( \Throwable $e ) {
+            error_log( 'ai4d-topics: consultation lookup failed: ' . $e->getMessage() );
+        }
+
+        self::$memo = array( 'consultations' => $consultations, 'owner' => $owner );
+        return self::$memo;
+    }
+
+    /**
+     * The group to send for an article: the decimal string of its
+     * consultation's ID, or null (none, or more than one).
+     */
+    public static function group_for( WP_Post $post ): ?string {
+        try {
+            $parent = (int) $post->post_parent;
+            if ( $parent !== 0 && get_post( $parent ) ) {
+                return (string) $parent;
+            }
+            $m = self::members();
+            if ( isset( $m['owner'][ $post->ID ] ) && count( $m['owner'][ $post->ID ] ) === 1 ) {
+                return (string) $m['owner'][ $post->ID ][0];
+            }
+        } catch ( \Throwable $e ) {
+            error_log( 'ai4d-topics: group lookup failed: ' . $e->getMessage() );
+        }
+        return null;
+    }
+
+    /**
+     * Articles that fall in more than one consultation.
+     *
+     * @return int[]
+     */
+    public static function ambiguous_ids(): array {
+        $out = array();
+        foreach ( self::members()['owner'] as $article_id => $cids ) {
+            if ( count( $cids ) > 1 ) {
+                $out[] = (int) $article_id;
+            }
+        }
+        sort( $out );
+        return $out;
+    }
+
+    /**
+     * Members of one consultation body: the union over its usable Query Loops.
+     *
+     * @return array{members: int[], warning: ?string}
+     */
+    private static function lookup( string $content, string $type ): array {
+        if ( ! function_exists( 'build_query_vars_from_query_block' ) || ! class_exists( 'WP_Block' ) ) {
+            return array( 'members' => array(), 'warning' => 'builder_unavailable' );
+        }
+
+        $loops = array();
+        self::collect_loops( parse_blocks( $content ), $loops );
+
+        $members    = array();
+        $usable     = 0;
+        $unfiltered = 0;
+
+        foreach ( $loops as $attrs ) {
+            $block = new WP_Block(
+                array( 'blockName' => 'core/post-template', 'attrs' => array(), 'innerBlocks' => array() ),
+                array( 'query' => $attrs['query'] )
+            );
+            $vars = build_query_vars_from_query_block( $block, 1 );
+            if ( ! is_array( $vars ) ) {
+                continue;
+            }
+            if ( ! self::is_narrowing( $vars ) ) {
+                $unfiltered++;
+                continue;
+            }
+            $vars['post_type']           = $type;
+            $vars['post_status']         = 'publish';
+            $vars['posts_per_page']      = -1;
+            $vars['fields']              = 'ids';
+            $vars['no_found_rows']       = true;
+            $vars['ignore_sticky_posts'] = true;
+            unset( $vars['offset'], $vars['paged'] );
+
+            $q = new WP_Query( $vars );
+            foreach ( $q->posts as $id ) {
+                $members[ (int) $id ] = true;
+            }
+            $usable++;
+        }
+
+        $warning = null;
+        if ( $usable === 0 ) {
+            $warning = $unfiltered > 0 ? 'unfiltered_query_loop' : 'no_query_loop';
+        }
+        return array( 'members' => array_keys( $members ), 'warning' => $warning );
+    }
+
+    private static function collect_loops( array $blocks, array &$loops ): void {
+        foreach ( $blocks as $block ) {
+            if ( ! is_array( $block ) ) {
+                continue;
+            }
+            if ( ( $block['blockName'] ?? '' ) === 'core/query' ) {
+                $attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+                if ( isset( $attrs['query'] ) && is_array( $attrs['query'] ) && empty( $attrs['query']['inherit'] ) ) {
+                    $loops[] = $attrs;
+                }
+            }
+            if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
+                self::collect_loops( $block['innerBlocks'], $loops );
+            }
+        }
+    }
+
+    /**
+     * Decision 12: does the built query narrow the result? Exclusion-only
+     * tax clauses do not count. Checks clauses, since core always sets tax_query.
+     */
+    private static function is_narrowing( array $vars ): bool {
+        if ( isset( $vars['tax_query'] ) && is_array( $vars['tax_query'] ) && self::has_including_clause( $vars['tax_query'] ) ) {
+            return true;
+        }
+        foreach ( array( 'tag_id', 'tag__in', 'cat', 'category__in', 'author', 'author__in', 's', 'post__in' ) as $key ) {
+            if ( ! empty( $vars[ $key ] ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function has_including_clause( array $query ): bool {
+        foreach ( $query as $key => $clause ) {
+            if ( $key === 'relation' || ! is_array( $clause ) ) {
+                continue;
+            }
+            if ( isset( $clause['taxonomy'] ) ) {
+                $op = isset( $clause['operator'] ) ? strtoupper( (string) $clause['operator'] ) : 'IN';
+                if ( $op === 'IN' || $op === 'AND' ) {
+                    return true;
+                }
+                continue;
+            }
+            if ( self::has_including_clause( $clause ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
