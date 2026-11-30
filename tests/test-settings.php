@@ -5,6 +5,7 @@ class Test_Settings extends WP_UnitTestCase {
 
     public function tearDown(): void {
         delete_option( 'ai4d_topics_settings' );
+        unregister_post_type( 'ogd_article' );
         $GLOBALS['wp_settings_errors'] = array();
         parent::tearDown();
     }
@@ -194,5 +195,94 @@ class Test_Settings extends WP_UnitTestCase {
     public function test_connection_treats_unknown_stored_mode_as_direct() {
         update_option( 'ai4d_topics_settings', array( 'connection_mode' => 'bogus', 'backend_url' => 'https://tk.example.com' ) );
         $this->assertSame( 'direct', AI4D_Topics_Settings::connection()['mode'] );
+    }
+
+    public function test_new_defaults() {
+        $d = ( new AI4D_Topics_Settings() )->defaults();
+        $this->assertSame( false, $d['send_groups'] );
+        $this->assertSame( false, $d['send_titles'] );
+        $this->assertSame( array(), $d['background_post_types'] );
+        $this->assertSame( 'deliberation', $d['consultation_tag'] );
+        $this->assertSame( array(), $d['skip_titles'] );
+        $this->assertSame( false, $d['similar_show'] );
+        $this->assertSame( 3, $d['similar_count'] );
+        $this->assertSame( 'Σχετικά άρθρα από άλλες διαβουλεύσεις', $d['similar_header_text'] );
+        $this->assertSame( '', $d['similar_min_percentile'] );
+    }
+
+    public function test_background_post_types_keeps_registered_only_and_drops_inline_type() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        $s = AI4D_Topics_Settings::sanitize( array( 'background_post_types' => array( 'ogd_article', 'post', 'nope' ) ) );
+        $this->assertSame( array( 'ogd_article' ), $s['background_post_types'] );
+    }
+
+    public function test_skip_titles_from_textarea() {
+        $s = AI4D_Topics_Settings::sanitize( array( 'skip_titles' => "Γενικές Παρατηρήσεις\r\n\r\n  Γενικά σχόλια \n" ) );
+        $this->assertSame( array( 'Γενικές Παρατηρήσεις', 'Γενικά σχόλια' ), $s['skip_titles'] );
+    }
+
+    public function test_skip_titles_array_is_deduped() {
+        $s = AI4D_Topics_Settings::sanitize( array( 'skip_titles' => array( 'A', ' A ', '', 'B' ) ) );
+        $this->assertSame( array( 'A', 'B' ), $s['skip_titles'] );
+    }
+
+    public function test_similar_count_clamped() {
+        $this->assertSame( 1, AI4D_Topics_Settings::sanitize( array( 'similar_count' => 0 ) )['similar_count'] );
+        $this->assertSame( 5, AI4D_Topics_Settings::sanitize( array( 'similar_count' => 9 ) )['similar_count'] );
+        $this->assertSame( 1, AI4D_Topics_Settings::sanitize( array( 'similar_count' => 'x' ) )['similar_count'] );
+    }
+
+    public function test_similar_min_percentile_whitelist() {
+        $this->assertSame( '95', AI4D_Topics_Settings::sanitize( array( 'similar_min_percentile' => '95' ) )['similar_min_percentile'] );
+        $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( 'similar_min_percentile' => '97' ) )['similar_min_percentile'] );
+        $this->assertSame( '99.9', AI4D_Topics_Settings::sanitize( array( 'similar_min_percentile' => 99.9 ) )['similar_min_percentile'] );
+    }
+
+    public function test_consultation_tag_sanitised() {
+        $this->assertSame( 'deliberation', AI4D_Topics_Settings::sanitize( array( 'consultation_tag' => ' Deliberation ' ) )['consultation_tag'] );
+        $this->assertSame( 'deliberation', AI4D_Topics_Settings::sanitize( array( 'consultation_tag' => '' ) )['consultation_tag'] );
+    }
+
+    public function test_similar_header_text_is_plain_text() {
+        $s = AI4D_Topics_Settings::sanitize( array( 'similar_header_text' => '<b>Related</b> ones' ) );
+        $this->assertSame( 'Related ones', $s['similar_header_text'] );
+    }
+
+    public function test_runner_active() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        $this->assertFalse( AI4D_Topics_Settings::runner_active() );
+        foreach ( array( 'send_groups', 'send_titles', 'similar_show' ) as $key ) {
+            $this->assertTrue( AI4D_Topics_Settings::runner_active( array_merge( ( new AI4D_Topics_Settings() )->defaults(), array( $key => true ) ) ), $key );
+        }
+        $this->assertTrue( AI4D_Topics_Settings::runner_active( array_merge( ( new AI4D_Topics_Settings() )->defaults(), array( 'background_post_types' => array( 'ogd_article' ) ) ) ) );
+        update_option( 'ai4d_topics_settings', array( 'send_titles' => true ) );
+        $this->assertTrue( AI4D_Topics_Settings::runner_active() );
+    }
+
+    public function test_processed_types() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        update_option( 'ai4d_topics_settings', array( 'post_type' => 'post', 'background_post_types' => array( 'ogd_article' ) ) );
+        $this->assertSame( array( 'post', 'ogd_article' ), AI4D_Topics_Settings::processed_types() );
+
+        unregister_post_type( 'ogd_article' );
+        $this->assertSame( array( 'post' ), AI4D_Topics_Settings::processed_types() );
+        $this->assertSame( array( 'ogd_article' ), get_option( 'ai4d_topics_settings' )['background_post_types'] );
+    }
+
+    public function test_skip_title_matches_greek_caps_without_accents_and_odd_spaces() {
+        $settings = array_merge( ( new AI4D_Topics_Settings() )->defaults(), array( 'skip_titles' => array( 'Γενικές Παρατηρήσεις' ) ) );
+        $this->assertTrue( AI4D_Topics_Settings::is_skip_title( 'ΓΕΝΙΚΕΣ ΠΑΡΑΤΗΡΗΣΕΙΣ', $settings ) );
+        $this->assertTrue( AI4D_Topics_Settings::is_skip_title( "Γενικές&nbsp;Παρατηρήσεις ", $settings ) );
+        $this->assertTrue( AI4D_Topics_Settings::is_skip_title( 'γενικές  παρατηρήσεις', $settings ) );
+        $this->assertFalse( AI4D_Topics_Settings::is_skip_title( 'Γενικές Παρατηρήσεις 2', $settings ) );
+        $this->assertFalse( AI4D_Topics_Settings::is_skip_title( '', $settings ) );
+    }
+
+    public function test_sanitize_drops_unknown_keys_still() {
+        $s = AI4D_Topics_Settings::sanitize( array( 'bogus' => 1, 'send_groups' => '1', 'toolkit_key_clear' => '1' ) );
+        $this->assertArrayNotHasKey( 'bogus', $s );
+        $this->assertArrayNotHasKey( 'toolkit_key_clear', $s );
+        $this->assertSame( true, $s['send_groups'] );
+        $this->assertSame( array_keys( ( new AI4D_Topics_Settings() )->defaults() ), array_keys( $s ) );
     }
 }

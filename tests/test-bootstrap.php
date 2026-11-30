@@ -7,6 +7,11 @@ class Test_Bootstrap extends WP_UnitTestCase {
         $this->assertTrue( defined( 'AI4D_TOPICS_PLUGIN_FILE' ) );
         $this->assertTrue( defined( 'AI4D_TOPICS_PLUGIN_DIR' ) );
     }
+
+    public function test_extractor_accessor_returns_hooked_instance() {
+        $this->assertSame( ai4d_topics_extractor(), ai4d_topics_extractor() );
+        $this->assertSame( 10, has_action( 'transition_post_status', array( ai4d_topics_extractor(), 'on_transition_post_status' ) ) );
+    }
 }
 
 class Test_Migrations extends WP_UnitTestCase {

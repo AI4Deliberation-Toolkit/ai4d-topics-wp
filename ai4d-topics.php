@@ -29,10 +29,22 @@ require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/class-bulk-reextract.php';
 require_once AI4D_TOPICS_PLUGIN_DIR . 'includes/uninstall-cleanup.php';
 
 /**
+ * The one extractor instance: the one ai4d_topics_bootstrap() hooks to
+ * transition_post_status. Created once.
+ */
+function ai4d_topics_extractor(): AI4D_Topics_Extractor {
+    static $extractor = null;
+    if ( $extractor === null ) {
+        $extractor = new AI4D_Topics_Extractor();
+    }
+    return $extractor;
+}
+
+/**
  * Bootstrap — register hooks for the v1 plugin.
  */
 function ai4d_topics_bootstrap(): void {
-    $extractor = new AI4D_Topics_Extractor();
+    $extractor = ai4d_topics_extractor();
     $renderer  = new AI4D_Topics_Renderer();
     $admin     = new AI4D_Topics_Admin( $extractor );
 

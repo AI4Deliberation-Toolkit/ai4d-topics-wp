@@ -25,4 +25,15 @@ tests_add_filter( 'muplugins_loaded', '_manually_load_plugin' );
 
 require $_tests_dir . '/includes/bootstrap.php';
 
+// No network in tests. Runs last (priority 1000): a test's own stub (default
+// priority) has already answered when $pre is not false; otherwise fail at once.
+add_filter( 'pre_http_request', function ( $pre ) {
+    if ( $pre !== false ) {
+        return $pre;
+    }
+    return new WP_Error( 'http_request_failed', 'network disabled in tests' );
+}, 1000 );
+
+require_once __DIR__ . '/class-ai4d-test-case.php';
+
 require_once __DIR__ . '/../vendor/yoast/phpunit-polyfills/phpunitpolyfills-autoload.php';

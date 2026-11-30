@@ -11,6 +11,8 @@ services:
       WP_TESTS_DIR: /tmp/wordpress-tests-lib
       COMPOSER_HOME: /composer
     working_dir: /app
+    mem_limit: 4g
+    memswap_limit: 4g
     depends_on:
       - mysql
 
@@ -19,6 +21,8 @@ services:
     environment:
       MARIADB_ROOT_PASSWORD: ''
       MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: 'yes'
+    mem_limit: 4g
+    memswap_limit: 4g
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:

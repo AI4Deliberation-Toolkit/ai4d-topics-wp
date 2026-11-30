@@ -21,6 +21,9 @@ class AI4D_Topics_Settings {
     // 'direct' calls the toolkit at backend_url; 'gateway' calls it through the AI4D gateway.
     const MODES = array( 'direct', 'gateway' );
 
+    // The only min_percentile values the similar call may forward (tuning only).
+    const SIMILAR_PERCENTILES = array( '90', '95', '99', '99.9' );
+
     // Write-only in the settings form: never rendered; an empty post keeps the stored value.
     const KEY_FIELDS = array( 'toolkit_key', 'gateway_key' );
 
@@ -45,6 +48,16 @@ class AI4D_Topics_Settings {
             'display_header_text' => 'Θεματικές ενότητες',
             'display_ai_disclosure_text' => 'AI-generated',
             'uninstall_behavior'  => 'keep_meta',
+            // 0.2.0: consultation groups, titles, background runner, similar articles.
+            'send_groups'         => false,
+            'send_titles'         => false,
+            'background_post_types' => array(),
+            'consultation_tag'    => 'deliberation',
+            'skip_titles'         => array(),
+            'similar_show'        => false,
+            'similar_count'       => 3,
+            'similar_header_text' => 'Σχετικά άρθρα από άλλες διαβουλεύσεις',
+            'similar_min_percentile' => '',
         );
     }
 
@@ -209,9 +222,127 @@ class AI4D_Topics_Settings {
             $merged['uninstall_behavior'] = $defaults['uninstall_behavior'];
         }
 
+        // send_groups, send_titles, similar_show: bool
+        foreach ( array( 'send_groups', 'send_titles', 'similar_show' ) as $flag ) {
+            $merged[ $flag ] = (bool) $merged[ $flag ];
+        }
+
+        // background_post_types: registered post-type keys only, never the inline type
+        $types = is_array( $merged['background_post_types'] ) ? $merged['background_post_types'] : array();
+        $keep  = array();
+        foreach ( $types as $type ) {
+            $type = is_scalar( $type ) ? sanitize_key( (string) $type ) : '';
+            if ( $type !== '' && $type !== $merged['post_type'] && post_type_exists( $type ) ) {
+                $keep[] = $type;
+            }
+        }
+        $merged['background_post_types'] = array_values( array_unique( $keep ) );
+
+        // consultation_tag: slug
+        $merged['consultation_tag'] = is_scalar( $merged['consultation_tag'] ) ? sanitize_title( trim( (string) $merged['consultation_tag'] ) ) : '';
+        if ( $merged['consultation_tag'] === '' ) {
+            $merged['consultation_tag'] = $defaults['consultation_tag'];
+        }
+
+        // skip_titles: textarea string (one per line) or array; trimmed, empties dropped, deduped
+        $titles = $merged['skip_titles'];
+        if ( is_string( $titles ) ) {
+            $titles = preg_split( '/\R/u', $titles );
+            if ( ! is_array( $titles ) ) {
+                $titles = array();
+            }
+        }
+        if ( ! is_array( $titles ) ) {
+            $titles = array();
+        }
+        $clean = array();
+        foreach ( $titles as $title ) {
+            $title = is_scalar( $title ) ? trim( sanitize_text_field( (string) $title ) ) : '';
+            if ( $title !== '' ) {
+                $clean[] = $title;
+            }
+        }
+        $merged['skip_titles'] = array_values( array_unique( $clean ) );
+
+        // similar_count: clamp to 1..5
+        $merged['similar_count'] = max( 1, min( 5, (int) $merged['similar_count'] ) );
+
+        // similar_header_text: plain text. Consumers MUST esc_html() on output.
+        $merged['similar_header_text'] = is_scalar( $merged['similar_header_text'] )
+            ? sanitize_text_field( (string) $merged['similar_header_text'] )
+            : '';
+
+        // similar_min_percentile: '' or one of SIMILAR_PERCENTILES
+        $pct = is_scalar( $merged['similar_min_percentile'] ) ? trim( (string) $merged['similar_min_percentile'] ) : '';
+        $merged['similar_min_percentile'] = in_array( $pct, self::SIMILAR_PERCENTILES, true ) ? $pct : '';
+
         // Restrict to declared schema — drops any unknown keys from $input,
         // including the posted-only *_key_clear boxes.
         return array_intersect_key( $merged, $defaults );
+    }
+
+    /**
+     * True when any 0.2.0 switch is on: groups, titles, the similar block, or
+     * a background type. Settings default to the stored ones.
+     */
+    public static function runner_active( ?array $settings = null ): bool {
+        $s = $settings ?? self::get_all();
+        return ! empty( $s['send_groups'] )
+            || ! empty( $s['send_titles'] )
+            || ! empty( $s['similar_show'] )
+            || ! empty( $s['background_post_types'] );
+    }
+
+    /**
+     * Post types the plugin processes: the inline type first, then the
+     * background types registered right now (the stored setting is untouched).
+     *
+     * @return string[]
+     */
+    public static function processed_types( ?array $settings = null ): array {
+        $s     = $settings ?? self::get_all();
+        $types = array( (string) $s['post_type'] );
+        $bg    = is_array( $s['background_post_types'] ?? null ) ? $s['background_post_types'] : array();
+        foreach ( $bg as $type ) {
+            if ( is_string( $type ) && ! in_array( $type, $types, true ) && post_type_exists( $type ) ) {
+                $types[] = $type;
+            }
+        }
+        return $types;
+    }
+
+    /**
+     * Comparable form of a title: entities decoded, tags stripped, whitespace
+     * (incl. U+00A0) collapsed, case-folded, Greek accents removed.
+     */
+    public static function normalise_title( string $title ): string {
+        $t = html_entity_decode( $title, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+        $t = wp_strip_all_tags( $t );
+        $c = preg_replace( '/[\s\x{00A0}]+/u', ' ', $t );
+        $t = trim( is_string( $c ) ? $c : $t );
+        if ( function_exists( 'mb_convert_case' ) ) {
+            $t = mb_convert_case( $t, defined( 'MB_CASE_FOLD' ) ? MB_CASE_FOLD : MB_CASE_LOWER, 'UTF-8' );
+        } else {
+            $t = strtolower( $t );
+        }
+        return strtr( $t, array(
+            'ά' => 'α', 'έ' => 'ε', 'ή' => 'η', 'ί' => 'ι', 'ό' => 'ο', 'ύ' => 'υ', 'ώ' => 'ω',
+            'ϊ' => 'ι', 'ΐ' => 'ι', 'ϋ' => 'υ', 'ΰ' => 'υ',
+        ) );
+    }
+
+    public static function is_skip_title( string $title, ?array $settings = null ): bool {
+        $s    = $settings ?? self::get_all();
+        $norm = self::normalise_title( $title );
+        if ( $norm === '' || empty( $s['skip_titles'] ) || ! is_array( $s['skip_titles'] ) ) {
+            return false;
+        }
+        foreach ( $s['skip_titles'] as $skip ) {
+            if ( is_string( $skip ) && self::normalise_title( $skip ) === $norm ) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

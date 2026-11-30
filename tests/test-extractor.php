@@ -1,5 +1,5 @@
 <?php
-class Test_Extractor extends WP_UnitTestCase {
+class Test_Extractor extends AI4D_Topics_Test_Case {
 
     public function setUp(): void {
         parent::setUp();
