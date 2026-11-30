@@ -45,10 +45,22 @@ class AI4D_Topics_Renderer {
     /**
      * One taxonomy refresh event now, if none is scheduled. Runs inside renders
      * and saves, so it never throws.
+     *
+     * Before writing, the cron cache is refreshed and checked again: core writes
+     * the whole cron array from this request's copy, which in a long request
+     * (or mid runner pass) can miss an event another request added (decision 9).
+     * The cached check comes first, so pages with the event scheduled never drop
+     * the options cache.
      */
     public static function schedule_taxonomy_refresh(): void {
         try {
             if ( ! wp_next_scheduled( 'ai4d_topics_taxonomy_refresh' ) ) {
+                if ( class_exists( 'AI4D_Topics_Runner' ) ) {
+                    AI4D_Topics_Runner::refresh_cron_cache();
+                    if ( wp_next_scheduled( 'ai4d_topics_taxonomy_refresh' ) ) {
+                        return;
+                    }
+                }
                 wp_schedule_single_event( time(), 'ai4d_topics_taxonomy_refresh' );
             }
         } catch ( \Throwable $e ) {

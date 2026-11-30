@@ -413,9 +413,6 @@ class Test_Runner extends AI4D_Topics_Test_Case {
 
     public function test_pass_end_keeps_event_added_by_another_request() {
         $this->article();
-        // The taxonomy warm-up after a send writes cron from this request's cache:
-        // keep it out of this test (see the task report).
-        set_transient( 'ai4d_topics_taxonomy', array( 'payload' => array( 'topics' => array() ), 'etag' => 'x' ), HOUR_IN_SECONDS );
         $unrelated = time() + 5000;
         wp_schedule_single_event( $unrelated, 'ai4d_test_unrelated' );
         $this->clear_runner();
