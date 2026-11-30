@@ -18,6 +18,7 @@ class AI4D_Topics_Admin {
 
     private $extractor;
     private $suggestions;
+    private $scan = null;
 
     public function __construct( ?AI4D_Topics_Extractor $extractor = null, ?AI4D_Topics_Suggestions $suggestions = null ) {
         $this->extractor   = $extractor ?: new AI4D_Topics_Extractor();
@@ -71,6 +72,7 @@ class AI4D_Topics_Admin {
             wp_die( 'Insufficient permissions' );
         }
         try {
+            $this->scan = null;
             $settings = AI4D_Topics_Settings::get_all();
             ?>
             <div class="wrap">
@@ -180,6 +182,7 @@ class AI4D_Topics_Admin {
                                 <input type="checkbox" name="ai4d_topics_settings[send_titles]" id="send_titles" value="1"
                                     <?php checked( $settings['send_titles'] ); ?> />
                                 <span class="description">Switch on only after the toolkit profile is rebuilt from title and body.</span>
+                                <?php $this->render_eligible_note(); ?>
                             </td>
                         </tr>
                         <tr>
@@ -211,8 +214,7 @@ class AI4D_Topics_Admin {
                                 <textarea name="ai4d_topics_settings[skip_titles]" id="skip_titles" rows="4" class="large-text"><?php echo esc_textarea( implode( "\n", (array) $settings['skip_titles'] ) ); ?></textarea>
                                 <p class="description">One title per line. Articles with these titles are never sent and never suggested
                                 (case, accents and spacing are ignored).</p>
-                                <?php $this->render_eligible_note(); ?>
-                            </td>
+                                                            </td>
                         </tr>
                         <tr>
                             <th><label for="similar_show">Show similar articles</label></th>
@@ -339,10 +341,18 @@ class AI4D_Topics_Admin {
         return $out;
     }
 
+    /** One runner scan per settings-page render, shared by all notes. */
+    private function scan(): array {
+        if ( $this->scan === null ) {
+            $this->scan = ( new AI4D_Topics_Runner( $this->extractor ) )->scan();
+        }
+        return $this->scan;
+    }
+
     /** The number of eligible articles, by the runner's own scan. Counts pass check_connection false (decision 22). */
     private function render_eligible_note(): void {
         try {
-            $scan = ( new AI4D_Topics_Runner( $this->extractor ) )->scan();
+            $scan = $this->scan();
             echo '<p class="description">Currently ' . (int) $scan['eligible'] . ' eligible article'
                 . ( (int) $scan['eligible'] === 1 ? '' : 's' )
                 . '. Changing this setting re-sends them in the background.</p>';
@@ -357,7 +367,7 @@ class AI4D_Topics_Admin {
             return;
         }
         try {
-            $scan = ( new AI4D_Topics_Runner( $this->extractor ) )->scan();
+            $scan = $this->scan();
             $n    = count( $scan['out_of_date'] ) + count( $scan['retry_waiting'] );
             if ( $n > 0 ) {
                 echo '<div class="notice notice-info inline"><p>'
@@ -530,6 +540,11 @@ class AI4D_Topics_Admin {
             echo '<p><strong style="color:#b26200">Out of date</strong> <small>(will be re-sent in the background)</small></p>';
         }
 
+        $retry = json_decode( (string) get_post_meta( $post->ID, '_ai4d_similar_retry', true ), true );
+        if ( is_array( $retry ) && ! empty( $retry['code'] ) ) {
+            echo '<p style="color:#a00">Suggestions: last fetch failed (' . esc_html( (string) $retry['code'] ) . ')</p>';
+        }
+
         $stored = AI4D_Topics_Suggestions::get( $post->ID );
         if ( $stored === null ) {
             return;
@@ -585,7 +600,16 @@ class AI4D_Topics_Admin {
         try {
             $outcome = $this->extractor->run( $post_id, 'manual' );
             if ( $outcome === AI4D_Topics_Extractor::OUTCOME_SENT ) {
-                $this->suggestions()->refresh( $post_id );
+                $suggestions = $this->suggestions();
+                $result      = $suggestions->refresh( $post_id );
+                $error       = $suggestions->last_error();
+                if ( $result === AI4D_Topics_Suggestions::FAILED ) {
+                    AI4D_Topics_Log::append( 'failure', $post_id, 'suggestions fetch failed: '
+                        . ( $error['code'] ?? 'unknown' ) . ( ! empty( $error['class'] ) ? ' (' . $error['class'] . ')' : '' ) );
+                } elseif ( $result === AI4D_Topics_Suggestions::RESEND_404 || $result === AI4D_Topics_Suggestions::MISSING_AFTER_RESEND ) {
+                    AI4D_Topics_Log::append( 'failure', $post_id, 'suggestions: the toolkit has no similarity row for this article ('
+                        . ( $error['code'] ?? 'not_found' ) . ')' );
+                }
             }
         } catch ( \Throwable $e ) {
             AI4D_Topics_Log::append( 'admin_error', $post_id, 'admin re-extract error: ' . $e->getMessage() );

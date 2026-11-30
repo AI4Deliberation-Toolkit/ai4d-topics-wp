@@ -710,4 +710,63 @@ class Test_Admin extends AI4D_Topics_Test_Case {
         $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_reextract_action() );
         $this->assertCount( 1, $urls );
     }
+
+    private function reextract_with_similar_answer( array $answer ): int {
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body' ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'backend_url' => 'https://api.example.com' ) ) );
+        $_REQUEST = array( 'post_id' => $post_id, '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_RE_EXTRACT ) );
+        $urls = array();
+        $this->stub_http( $urls );
+        $client = new class( $answer ) extends AI4D_Topics_API_Client {
+            private $answer;
+            public function __construct( $answer ) { $this->answer = $answer; }
+            public function get_similar( int $post_id, array $params = array() ): array { return $this->answer; }
+        };
+        AI4D_Topics_Log::clear();
+        $admin = new AI4D_Topics_Admin( null, new AI4D_Topics_Suggestions( $client ) );
+        $this->assertTrue( $admin->handle_reextract_action() );
+        return $post_id;
+    }
+
+    /** @dataProvider similar_failure_codes */
+    public function test_reextract_logs_failed_suggestions_fetch_and_metabox_shows_it( $code ) {
+        $post_id = $this->reextract_with_similar_answer(
+            array( 'data' => null, 'error' => $code, 'error_class' => 'unavailable', 'not_found' => false )
+        );
+
+        $rows = array_filter( AI4D_Topics_Log::get_all(), function ( $e ) use ( $code ) {
+            return strpos( $e['message'], $code ) !== false;
+        } );
+        $this->assertCount( 1, $rows );
+        $this->assertSame( $post_id, (int) reset( $rows )['post_id'] );
+
+        ob_start();
+        ( new AI4D_Topics_Admin() )->render_metabox( get_post( $post_id ) );
+        $output = ob_get_clean();
+        $this->assertStringContainsString( 'Suggestions: last fetch failed (' . $code . ')', $output );
+    }
+
+    public function similar_failure_codes(): array {
+        return array( array( 'gateway_UNAUTHORIZED' ), array( 'gateway_TOOL_ERROR_502' ) );
+    }
+
+    public function test_reextract_logs_missing_similarity_row() {
+        $post_id = $this->reextract_with_similar_answer(
+            array( 'data' => null, 'error' => 'backend_404', 'error_class' => 'refused', 'not_found' => true )
+        );
+        $messages = implode( "\n", array_column( AI4D_Topics_Log::get_all(), 'message' ) );
+        $this->assertStringContainsString( 'no similarity row', $messages );
+    }
+
+    public function test_send_titles_row_carries_eligible_note_and_skip_titles_does_not() {
+        $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body text' ) );
+        $output = $this->render_page();
+        $row = function ( string $field ) use ( $output ) {
+            $start = strpos( $output, 'name="ai4d_topics_settings[' . $field . ']' );
+            $end   = strpos( $output, '</tr>', $start );
+            return substr( $output, $start, $end - $start );
+        };
+        $this->assertStringContainsString( 'eligible article', $row( 'send_titles' ) );
+        $this->assertStringNotContainsString( 'eligible article', $row( 'skip_titles' ) );
+    }
 }

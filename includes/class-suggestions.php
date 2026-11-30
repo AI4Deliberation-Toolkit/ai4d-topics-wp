@@ -21,6 +21,7 @@ class AI4D_Topics_Suggestions {
 
     private $client;
     private $extractor;
+    private $last_error = null;
 
     public function __construct( ?AI4D_Topics_API_Client $client = null, ?AI4D_Topics_Extractor $extractor = null ) {
         $this->client    = $client ?: new AI4D_Topics_API_Client();
@@ -29,6 +30,7 @@ class AI4D_Topics_Suggestions {
 
     /** Fetch and store one article's suggestions. Returns one of the class constants' values. */
     public function refresh( int $post_id ): string {
+        $this->last_error = null;
         $settings = AI4D_Topics_Settings::get_all();
         $params   = array();
         if ( isset( $settings['similar_min_percentile'] ) && $settings['similar_min_percentile'] !== '' ) {
@@ -36,6 +38,12 @@ class AI4D_Topics_Suggestions {
         }
 
         $result = $this->client->get_similar( $post_id, $params );
+        if ( ! empty( $result['error'] ) ) {
+            $this->last_error = array(
+                'code'  => (string) $result['error'],
+                'class' => (string) ( $result['error_class'] ?? '' ),
+            );
+        }
 
         // not_found first: those results also carry error_class 'refused'.
         if ( ! empty( $result['not_found'] ) ) {
@@ -58,6 +66,11 @@ class AI4D_Topics_Suggestions {
         delete_post_meta( $post_id, '_ai4d_resent_404_hash' );
         AI4D_Topics_Extractor::clear_toolkit_down();
         return self::STORED;
+    }
+
+    /** The last refresh()'s client error ({code, class}), or null when its call succeeded. */
+    public function last_error(): ?array {
+        return $this->last_error;
     }
 
     /**
@@ -94,6 +107,7 @@ class AI4D_Topics_Suggestions {
         update_post_meta( $post_id, '_ai4d_similar_retry', wp_slash( wp_json_encode( array(
             'attempts' => $attempts,
             'next_at'  => time() + $delay,
+            'code'     => $this->last_error['code'] ?? '',
         ) ) ) );
     }
 
