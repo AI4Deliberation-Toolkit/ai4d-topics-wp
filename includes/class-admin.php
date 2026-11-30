@@ -354,7 +354,9 @@ class AI4D_Topics_Admin {
         if ( ! $post_id ) {
             return false;
         }
-        $this->extractor->run( $post_id );
+        // 'manual': tries even while the toolkit is marked unavailable, and is
+        // never skipped as a duplicate (spec 6.0 points 9 and 10).
+        $this->extractor->run( $post_id, 'manual' );
         return true;
     }
 
@@ -439,7 +441,9 @@ class AI4D_Topics_Admin {
         if ( ! $post_id ) {
             return false;
         }
-        foreach ( AI4D_Topics_Extractor::POST_META_KEYS as $key ) {
+        // Topics only: the send state (sent/failed hash, group) and suggestions stay,
+        // so the runner doesn't bring the topics back within minutes (spec 6.4).
+        foreach ( AI4D_Topics_Extractor::TOPIC_META_KEYS as $key ) {
             delete_post_meta( $post_id, $key );
         }
         AI4D_Topics_Log::append( 'cleared', $post_id, 'topics cleared by admin' );

@@ -254,12 +254,38 @@ class Test_Admin extends WP_UnitTestCase {
 
         $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_clear_action() );
 
-        foreach ( AI4D_Topics_Extractor::POST_META_KEYS as $key ) {
+        foreach ( AI4D_Topics_Extractor::TOPIC_META_KEYS as $key ) {
             $this->assertEmpty(
                 get_post_meta( $post_id, $key, true ),
                 "Expected $key to be cleared"
             );
         }
+    }
+
+    public function test_clear_topics_keeps_send_state() {
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body.' ) );
+        $extractor = new AI4D_Topics_Extractor();
+        $hash      = AI4D_Topics_Extractor::payload_hash( $extractor->payload( get_post( $post_id ) ) );
+        $similar   = array( 'items' => array( array( 'id' => 7, 'score' => 0.8, 'group' => '3' ) ) );
+        update_post_meta( $post_id, '_ai4d_topics', wp_json_encode( array( array( 'slug' => 'env', 'score' => 0.9, 'kind' => 'parent' ) ) ) );
+        update_post_meta( $post_id, '_ai4d_extracted_at', time() );
+        update_post_meta( $post_id, '_ai4d_sent_hash', $hash );
+        update_post_meta( $post_id, '_ai4d_group', '3' );
+        update_post_meta( $post_id, '_ai4d_similar', $similar );
+
+        $_REQUEST = array(
+            'post_id'  => $post_id,
+            '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_CLEAR ),
+        );
+        $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_clear_action() );
+
+        foreach ( AI4D_Topics_Extractor::TOPIC_META_KEYS as $key ) {
+            $this->assertSame( '', get_post_meta( $post_id, $key, true ), "Expected $key to be cleared" );
+        }
+        $this->assertSame( $hash, get_post_meta( $post_id, '_ai4d_sent_hash', true ) );
+        $this->assertSame( '3', get_post_meta( $post_id, '_ai4d_group', true ) );
+        $this->assertSame( $similar, get_post_meta( $post_id, '_ai4d_similar', true ) );
+        $this->assertFalse( $extractor->is_out_of_date( $post_id ) );
     }
 
     public function test_clear_handler_appends_cleared_log_event() {

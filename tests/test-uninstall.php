@@ -42,6 +42,21 @@ class Test_Uninstall extends WP_UnitTestCase {
         $this->assertEmpty( get_post_meta( $post_id, '_ai4d_extraction_error', true ) );
     }
 
+    public function test_uninstall_removes_new_meta() {
+        $post_id = $this->factory->post->create();
+        $new     = array( '_ai4d_group', '_ai4d_sent_hash', '_ai4d_failed_hash', '_ai4d_similar', '_ai4d_resent_404_hash', '_ai4d_retry', '_ai4d_similar_retry' );
+        foreach ( $new as $key ) {
+            $this->assertContains( $key, AI4D_Topics_Extractor::POST_META_KEYS );
+            update_post_meta( $post_id, $key, 'x' );
+        }
+
+        ai4d_topics_uninstall_cleanup( 'remove_everything' );
+
+        foreach ( $new as $key ) {
+            $this->assertSame( '', get_post_meta( $post_id, $key, true ), "Expected $key to be removed" );
+        }
+    }
+
     public function test_uninstall_behavior_defaults_to_keep_meta_when_setting_missing() {
         delete_option( 'ai4d_topics_settings' );
 

@@ -2,37 +2,41 @@
 class Mock_Bulk_Extractor extends AI4D_Topics_Extractor {
     public $processed = array();
     /** Simulate a successful extraction: record the call, write success meta. */
-    public function run( int $post_id ): void {
+    public function run( int $post_id, string $source = 'save' ): string {
         $this->processed[] = $post_id;
         update_post_meta( $post_id, '_ai4d_topics', wp_json_encode( array( array( 'slug' => 'x', 'score' => 3 ) ) ) );
         delete_post_meta( $post_id, '_ai4d_extraction_error' );
+        return 'sent';
     }
 }
 
 class Mock_Bulk_Skip_Extractor extends AI4D_Topics_Extractor {
     /** Simulate run() deciding to skip (gate reason written to error meta). */
-    public function run( int $post_id ): void {
+    public function run( int $post_id, string $source = 'save' ): string {
         update_post_meta( $post_id, '_ai4d_extraction_error', 'skipped: excluded_tag_matched' );
+        return 'skipped';
     }
 }
 
 class Mock_Bulk_Fail_Extractor extends AI4D_Topics_Extractor {
     /** Simulate a backend failure (raw error in error meta, no 'skipped:' prefix). */
-    public function run( int $post_id ): void {
+    public function run( int $post_id, string $source = 'save' ): string {
         update_post_meta( $post_id, '_ai4d_extraction_error', 'backend error 500' );
+        return 'failed_unavailable';
     }
 }
 
 class Mock_Bulk_CancelMidrun_Extractor extends AI4D_Topics_Extractor {
     /** The bulk instance to cancel from inside run(), simulating a concurrent cancel. */
     public $bulk = null;
-    public function run( int $post_id ): void {
+    public function run( int $post_id, string $source = 'save' ): string {
         if ( $this->bulk !== null ) {
             $this->bulk->cancel(); // concurrent cancel arrives mid-step
             $this->bulk = null;
         }
         update_post_meta( $post_id, '_ai4d_topics', wp_json_encode( array() ) );
         delete_post_meta( $post_id, '_ai4d_extraction_error' );
+        return 'sent';
     }
 }
 

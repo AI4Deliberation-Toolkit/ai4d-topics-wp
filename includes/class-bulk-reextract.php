@@ -248,7 +248,7 @@ class AI4D_Topics_Bulk_Reextract {
             }
 
             $post_id = (int) $ids[ $p['cursor'] ];
-            $this->extractor->run( $post_id );
+            $this->extractor->run( $post_id, 'bulk' );
 
             // Classify by the meta run() leaves behind. Authoritative for real
             // extraction paths (success deletes the error meta; skip/fail set it).
