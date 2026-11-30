@@ -370,7 +370,9 @@ class AI4D_Topics_Renderer {
      */
     public function build_similar_html( WP_Post $post, array $settings ): string {
         try {
-            if ( empty( $settings['similar_show'] ) ) {
+            // Without the consultation sent, the toolkit cannot leave out the
+            // article's own consultation, so the block is not shown at all.
+            if ( empty( $settings['similar_show'] ) || empty( $settings['send_groups'] ) ) {
                 return '';
             }
             $stored = AI4D_Topics_Suggestions::get( $post->ID );

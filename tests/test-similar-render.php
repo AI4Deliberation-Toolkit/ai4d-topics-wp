@@ -47,6 +47,7 @@ class Test_Similar_Render extends AI4D_Topics_Test_Case {
     private function settings( array $extra ): void {
         update_option( 'ai4d_topics_settings', array_merge( array(
             'similar_show'          => true,
+            'send_groups'           => true,
             'similar_count'         => 3,
             'background_post_types' => array( 'ogd_article' ),
         ), $extra ) );
@@ -102,6 +103,40 @@ class Test_Similar_Render extends AI4D_Topics_Test_Case {
         $out = ( new AI4D_Topics_Renderer() )->filter_content( '<p>x</p>' );
         $this->assertStringNotContainsString( 'ai4d-similar-block', $out );
         $this->assertSame( '', $this->render_similar( $main ) );
+    }
+
+    public function test_hidden_when_send_groups_off_in_both_render_paths() {
+        $other = $this->article();
+        $main  = $this->article();
+        $this->store( $main, array( $this->item( $other ) ) );
+        $this->assertStringContainsString( 'ai4d-similar-block', $this->render_similar( $main ) );
+
+        $this->settings( array( 'send_groups' => false ) );
+        $this->assertSame( '', $this->render_similar( $main ) );
+        $out = ( new AI4D_Topics_Renderer() )->filter_content( '<p>x</p>' );
+        $this->assertStringNotContainsString( 'ai4d-similar-block', $out );
+
+        $bg = $this->article( array( 'post_type' => 'ogd_article' ) );
+        $this->store( $bg, array( $this->item( $other ) ) );
+        $this->enter_main_loop( $bg );
+        $out = apply_filters( 'the_content', 'Body text.' );
+        $this->assertStringNotContainsString( 'ai4d-similar-block', $out );
+
+        $this->settings( array( 'send_groups' => true ) );
+        $this->enter_main_loop( $bg );
+        $this->assertStringContainsString( 'ai4d-similar-block', apply_filters( 'the_content', 'Body text.' ) );
+    }
+
+    public function test_ogd_article_content_unchanged_with_no_background_types() {
+        $other = $this->article();
+        $main  = $this->article( array( 'post_type' => 'ogd_article' ) );
+        $this->store( $main, array( $this->item( $other ) ) );
+        update_post_meta( $main, '_ai4d_topics', wp_json_encode( array(
+            array( 'slug' => 'env', 'score' => 3.0, 'kind' => 'parent' ),
+        ) ) );
+        $this->settings( array( 'background_post_types' => array() ) );
+        $this->enter_main_loop( $main );
+        $this->assertSame( wpautop( 'Body text.' ), apply_filters( 'the_content', 'Body text.' ) );
     }
 
     public function test_hidden_when_no_meta() {

@@ -14,7 +14,7 @@ WordPress plugin that calls the AI4D topic-extraction backend on article publish
 
 ## Install (production)
 
-1. Build a zip of the plugin folder: `bash scripts/build-zip.sh` (or `git archive --format=zip -o ai4d-topics.zip HEAD`).
+1. Build a zip of the plugin folder: `bash scripts/build-zip.sh`.
 2. In WP admin: Plugins → Add New → Upload Plugin → choose the zip → activate.
 3. Go to Settings → AI4D Topics and configure:
    - Connection mode (default: Direct to the toolkit) and its URL: the Toolkit URL (e.g. https://api.example.com), or, via the gateway, the Gateway URL and key (see [Direct or via the gateway](#direct-or-via-the-gateway))
@@ -119,7 +119,7 @@ Settings → AI4D Topics, section "Consultations and similar articles":
 | Background post types | (none) | Post types sent **only** by the background runner, never on save (the pilot: `ogd_article`). A type that is stored but not registered right now (its plugin deactivated) is kept and shown as "not registered right now; kept"; it is skipped until it is registered again. The inline Post type can't be one of them. Key `background_post_types` |
 | Consultation tag | `deliberation` | Tag slug marking posts that are consultations; the Query Loop in such a post defines its articles. Key `consultation_tag` |
 | Skip titles | (none) | One title per line. Articles with these titles are never sent and never suggested; case, Greek accents and spacing are ignored. Key `skip_titles` |
-| Show similar articles | off | Show the "similar articles" block under each article. Key `similar_show` |
+| Show similar articles | off | Show the "similar articles" block under each article; it shows only while Send consultation is on. Key `similar_show` |
 | Items shown | 3 | 1-5. Key `similar_count` |
 | Block heading | `Σχετικά άρθρα από άλλες διαβουλεύσεις` | Plain text; followed by the AI-disclosure label. Key `similar_header_text` |
 | Minimum percentile | Toolkit default | `90`, `95`, `99` or `99.9`, forwarded as `min_percentile`. For tuning only. Key `similar_min_percentile` |
@@ -134,7 +134,7 @@ Next to Send consultation, Send titles and Background post types the page shows 
 
 ### Switching on (in this order, at a quiet time)
 
-1. **Skip titles, background types, consultations:** set Skip titles (the pilot: `Γενικές Παρατηρήσεις`, `Γενικά σχόλια`), tick `ogd_article` under Background post types, and switch on Send consultation. Save. Watch the status view: every eligible article goes through in the background (on the pilot about 98 articles, roughly 10-30 minutes). The consultations table should show plausible member counts and no ambiguous articles. Review the suggestions in a few metaboxes.
+1. **Skip titles, background types, consultations:** set Skip titles (the pilot: `Γενικές Παρατηρήσεις`, `Γενικά σχόλια`), tick `ogd_article` under Background post types, and switch on Send consultation. Save. Watch the status view: every eligible article goes through in the background (the pilot has about 200 articles as of December 2026; at about 7 extracts per gateway pass the backfill takes about 30 passes, and each pass needs a page visit to start WP-Cron, so on a low-traffic site use "Run now" on the status view). The consultations table should show plausible member counts and no ambiguous articles. Review the suggestions in a few metaboxes.
 2. **Titles (later):** once the toolkit's title + body profile is built and active, switch on Send titles. Every article is re-sent in the background.
 3. **Show the block:** once the toolkit's default threshold is set, switch on Show similar articles.
 

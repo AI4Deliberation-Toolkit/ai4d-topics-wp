@@ -221,7 +221,7 @@ class AI4D_Topics_Admin {
                                 <textarea name="ai4d_topics_settings[skip_titles]" id="skip_titles" rows="4" class="large-text"><?php echo esc_textarea( implode( "\n", (array) $settings['skip_titles'] ) ); ?></textarea>
                                 <p class="description">One title per line. Articles with these titles are never sent and never suggested
                                 (case, accents and spacing are ignored).</p>
-                                                            </td>
+                            </td>
                         </tr>
                         <tr>
                             <th><label for="similar_show">Show similar articles</label></th>
@@ -568,6 +568,9 @@ class AI4D_Topics_Admin {
             return;
         }
         $items = is_array( $stored['items'] ?? null ) ? $stored['items'] : array();
+        if ( ! empty( $settings['similar_show'] ) && empty( $settings['send_groups'] ) ) {
+            echo '<p><em>Not shown on the site while "Send consultation" is off.</em></p>';
+        }
         echo '<p><strong>Similar articles</strong> <small>(fetched '
             . esc_html( date_i18n( 'Y-m-d H:i', (int) ( $stored['fetched_at'] ?? 0 ) ) )
             . ', profile ' . esc_html( (string) ( $stored['profile'] ?? '—' ) )
