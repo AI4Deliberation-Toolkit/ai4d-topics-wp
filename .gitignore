@@ -29,3 +29,8 @@ CLAUDE.local.md
 
 # Local docs (user preference — match existing repo pattern)
 /docs/
+
+# Fake toolkit runtime files (dev/fake-toolkit; created by router.php or by hand)
+/dev/fake-toolkit/seen.json
+/dev/fake-toolkit/access.log
+/dev/fake-toolkit/mode.txt
