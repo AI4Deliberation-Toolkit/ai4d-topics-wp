@@ -699,14 +699,23 @@ class AI4D_Topics_Runner {
 
                 $state['current'] = array( 'id' => $id, 'at' => time(), 'kind' => 'similar' );
                 self::save_state( $state );
-                $outcome          = $this->suggestions->refresh( $id );
+                $error = null;
+                try {
+                    $outcome = $this->suggestions->refresh( $id );
+                } catch ( \Throwable $e ) {
+                    // refresh() has no catch-all: a throw is this article's failure,
+                    // not the pass's (spec 6.0 point 2), with its own retry.
+                    $outcome = AI4D_Topics_Suggestions::FAILED;
+                    $error   = $e;
+                    self::add_retry( $id, '_ai4d_similar_retry' );
+                }
                 $state['current'] = null;
                 $calls++;
 
                 if ( $outcome === AI4D_Topics_Suggestions::FAILED ) {
                     // Ends this pass's refreshes; never a runner failure (spec 6.6).
                     $last_failed = true;
-                    $this->pause_suggestions( $id, $state );
+                    $this->pause_suggestions( $id, $state, $error );
                     self::save_state( $state );
                     if ( $this->count_similar_due( $scan['order'] ) > 0 ) {
                         $waiting = self::earliest( $waiting, $state['similar_paused_until'] );
@@ -801,11 +810,15 @@ class AI4D_Topics_Runner {
     }
 
     /** Decisions 7 and 20: escalating suggestions pause, one log row per pause. */
-    private function pause_suggestions( int $id, array &$state ): void {
+    private function pause_suggestions( int $id, array &$state, ?\Throwable $error = null ): void {
         $pause                         = self::step( $state['similar_level'] );
         $state['similar_paused_until'] = time() + $pause;
         $state['similar_level']++;
-        AI4D_Topics_Log::append( 'warning', $id, sprintf( 'similar-articles call failed; suggestions paused %d min', (int) ( $pause / 60 ) ) );
+        AI4D_Topics_Log::append( 'warning', $id, sprintf(
+            'similar-articles call failed%s; suggestions paused %d min',
+            $error ? ' (' . self::describe( $error ) . ')' : '',
+            (int) ( $pause / 60 )
+        ) );
     }
 
     /**

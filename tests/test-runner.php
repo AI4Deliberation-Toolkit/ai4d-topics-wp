@@ -1300,6 +1300,45 @@ class Test_Runner extends AI4D_Topics_Test_Case {
         $this->assertSame( array( $state['similar_paused_until'] ), $this->events() );
     }
 
+    public function test_similar_refresh_that_throws_is_that_articles_failure() {
+        list( $a, $b, $c ) = $this->articles( 3 );
+        foreach ( array( $a, $b, $c ) as $id ) {
+            $this->mark_sent( $id );
+        }
+        $this->similar_answer = function ( $id ) use ( $a ) {
+            if ( $id === $a ) {
+                throw new RuntimeException( 'similar filter broke' );
+            }
+            return $this->similar_ok();
+        };
+
+        $r = $this->pass();
+
+        $this->assertNotSame( 'error', $r['status'] );
+        $this->assertSame( array( $a ), $this->similars() );
+        $retry = json_decode( (string) get_post_meta( $a, '_ai4d_similar_retry', true ), true );
+        $this->assertSame( 1, $retry['attempts'] );
+        $this->assertEqualsWithDelta( time() + 300, $retry['next_at'], 5 );
+        $state = $this->state();
+        $this->assertNull( $state['current'] );
+        $this->assertSame( 0, $state['failures'] );
+        $this->assertSame( 0, $state['error_streak'] );
+        $this->assertFalse( AI4D_Topics_Extractor::toolkit_down() );
+        $this->assertEqualsWithDelta( time() + 900, $state['similar_paused_until'], 5 );
+        $rows = $this->log_rows();
+        $this->assertCount( 1, $rows );
+        $this->assertSame( $a, $rows[0]['post_id'] );
+        $this->assertStringContainsString( 'similar filter broke', $rows[0]['message'] );
+
+        // After the pause: the others are refreshed, the failed one waits on its retry.
+        $this->set_state( array( 'similar_paused_until' => 0 ) );
+        $this->calls = array();
+        $r           = $this->pass();
+        $this->assertSame( array( $b, $c ), $this->similars() );
+        $this->assertSame( 2, $r['refreshed'] );
+        $this->assertStringNotContainsString( 'runner_crashed', $this->log_text() );
+    }
+
     public function test_similar_pause_escalates_and_resets_on_success() {
         list( $a, $b ) = $this->articles( 2 );
         $this->mark_sent( $a );
