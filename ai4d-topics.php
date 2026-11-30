@@ -66,13 +66,9 @@ function ai4d_topics_bootstrap(): void {
     if ( is_admin() ) {
         add_action( 'admin_menu', array( $admin, 'register_settings_page' ) );
         add_action( 'admin_menu', array( $admin, 'register_log_viewer_page' ) );
-        add_action( 'admin_init', array( $admin, 'register_metabox_for_current_screen' ) );
+        $admin->register_admin_init_hooks();
         add_action( 'admin_post_ai4d_topics_reextract', array( $admin, 'handle_reextract_action_and_redirect' ) );
         add_action( 'admin_post_ai4d_topics_clear', array( $admin, 'handle_clear_action_and_redirect' ) );
-
-        $post_type = AI4D_Topics_Settings::get( 'post_type' );
-        add_filter( 'manage_' . $post_type . '_posts_columns', array( $admin, 'register_column' ) );
-        add_action( 'manage_' . $post_type . '_posts_custom_column', array( $admin, 'render_column' ), 10, 2 );
 
         $bulk = new AI4D_Topics_Bulk_Reextract();
         add_action( 'admin_menu', array( $bulk, 'register_page' ) );

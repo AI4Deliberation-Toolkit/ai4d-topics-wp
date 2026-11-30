@@ -380,7 +380,6 @@ class AI4D_Topics_Renderer {
             }
 
             $limit   = max( 1, (int) $settings['similar_count'] );
-            $types   = AI4D_Topics_Settings::processed_types( $settings );
             $current = (string) get_post_meta( $post->ID, '_ai4d_group', true );
             $items   = array();
 
@@ -391,23 +390,9 @@ class AI4D_Topics_Renderer {
                 if ( ! is_array( $item ) || ! isset( $item['id'] ) || ! is_numeric( $item['id'] ) ) {
                     continue;
                 }
-                $id = (int) $item['id'];
-                if ( $id === $post->ID ) {
-                    continue;
-                }
+                $id    = (int) $item['id'];
                 $other = get_post( $id );
-                if ( ! $other instanceof WP_Post
-                    || $other->post_status !== 'publish'
-                    || post_password_required( $other )
-                    || $other->post_password !== ''
-                    || ! in_array( $other->post_type, $types, true )
-                    || AI4D_Topics_Extractor::article_text( $other ) === ''
-                    || AI4D_Topics_Settings::is_skip_title( (string) $other->post_title, $settings ) ) {
-                    continue;
-                }
-                // The toolkit's stored group can be stale; the live one decides.
-                $other_group = (string) get_post_meta( $id, '_ai4d_group', true );
-                if ( $current !== '' && $other_group === $current ) {
+                if ( self::similar_item_hidden( $other, $post->ID, $current, $settings ) ) {
                     continue;
                 }
                 $items[] = $this->similar_item_html( $other, $item['group'] ?? null );
@@ -431,6 +416,33 @@ class AI4D_Topics_Renderer {
         } catch ( \Throwable $e ) {
             $this->log_render_error( (int) $post->ID, 'similar render exception: ' . $e->getMessage() );
             return '';
+        }
+    }
+
+    /**
+     * Whether the page would leave this suggestion out: the item is the current
+     * article, or is gone, unpublished, password-protected, of an unprocessed
+     * type, empty, a skip title, or now in the current article's consultation
+     * (the toolkit's stored group can be stale; the live one decides).
+     * Shared with the admin metabox. Never throws.
+     *
+     * @param WP_Post|null|mixed $other
+     */
+    public static function similar_item_hidden( $other, int $current_id, string $current_group, array $settings ): bool {
+        try {
+            if ( ! $other instanceof WP_Post || $other->ID === $current_id
+                || $other->post_status !== 'publish'
+                || post_password_required( $other )
+                || $other->post_password !== ''
+                || ! in_array( $other->post_type, AI4D_Topics_Settings::processed_types( $settings ), true )
+                || AI4D_Topics_Extractor::article_text( $other ) === ''
+                || AI4D_Topics_Settings::is_skip_title( (string) $other->post_title, $settings ) ) {
+                return true;
+            }
+            return $current_group !== ''
+                && (string) get_post_meta( $other->ID, '_ai4d_group', true ) === $current_group;
+        } catch ( \Throwable $e ) {
+            return true;
         }
     }
 

@@ -1075,7 +1075,8 @@ class Test_Extractor extends AI4D_Topics_Test_Case {
         wp_set_current_user( $this->factory->user->create( array( 'role' => 'administrator' ) ) );
         $_REQUEST = array( 'post_id' => $id, '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_RE_EXTRACT ) );
         $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_reextract_action() );
-        $this->assertCount( 2, $calls );
+        // The extract went out despite the mark, then Re-extract refreshed the suggestions.
+        $this->assertCount( 3, $calls );
     }
 
     public function test_success_and_refusal_delete_retry_meta() {

@@ -1,5 +1,5 @@
 <?php
-class Test_Admin extends WP_UnitTestCase {
+class Test_Admin extends AI4D_Topics_Test_Case {
 
     public function setUp(): void {
         parent::setUp();
@@ -493,5 +493,221 @@ class Test_Admin extends WP_UnitTestCase {
     public function test_no_warning_for_complete_gateway_mode() {
         $out = $this->render_settings( array( 'connection_mode' => 'gateway', 'gateway_url' => 'https://gw.example.com', 'gateway_key' => 'gk-1' ) );
         $this->assertStringNotContainsString( 'gateway_not_configured', $out );
+    }
+
+    // ---- v0.2.0: consultations and similar articles ----
+
+    private function stub_http( array &$urls, bool $similar_ok = true ): void {
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$urls, $similar_ok ) {
+            $urls[] = $url;
+            if ( strpos( $url, '/similar' ) !== false ) {
+                if ( ! $similar_ok ) {
+                    return new WP_Error( 'http_request_failed', 'down' );
+                }
+                $body = array( 'profile' => 'p1', 'threshold' => 0.8, 'results' => array() );
+            } else {
+                $body = array( 'normalized' => array(), 'taxonomy_version' => 'v1' );
+            }
+            return array(
+                'headers'  => array(),
+                'body'     => wp_json_encode( $body ),
+                'response' => array( 'code' => 200, 'message' => 'OK' ),
+                'cookies'  => array(),
+                'filename' => null,
+            );
+        }, 10, 3 );
+    }
+
+    private function render_page(): string {
+        ob_start();
+        ( new AI4D_Topics_Admin() )->render_settings_page();
+        return ob_get_clean();
+    }
+
+    public function test_settings_page_has_consultation_section() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body text' ) );
+
+        $output = $this->render_page();
+        unregister_post_type( 'ogd_article' );
+
+        $this->assertStringContainsString( 'Consultations and similar articles', $output );
+        foreach ( array( 'send_groups', 'send_titles', 'consultation_tag', 'skip_titles', 'similar_show',
+                         'similar_count', 'similar_header_text', 'similar_min_percentile' ) as $field ) {
+            $this->assertStringContainsString( "ai4d_topics_settings[{$field}]", $output, $field );
+        }
+        $this->assertStringContainsString( 'ai4d_topics_settings[background_post_types][]', $output );
+        $this->assertStringContainsString( 'value="ogd_article"', $output );
+        $this->assertStringContainsString( '<textarea', $output );
+        foreach ( AI4D_Topics_Settings::SIMILAR_PERCENTILES as $p ) {
+            $this->assertStringContainsString( 'value="' . $p . '"', $output );
+        }
+        $this->assertMatchesRegularExpression( '/\b1 eligible article/', $output );
+        $this->assertStringContainsString( 'rebuilt from title and body', $output );
+    }
+
+    public function test_settings_page_does_not_offer_inline_type_as_background_type() {
+        $output = $this->render_page();
+        $this->assertStringNotContainsString( 'name="ai4d_topics_settings[background_post_types][]" value="post"', $output );
+    }
+
+    public function test_settings_saved_notice_shows_out_of_date_count() {
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array(
+            'backend_url' => 'https://api.example.com',
+            'send_titles' => true,
+        ) ) );
+        $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'One' ) );
+        $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Two' ) );
+
+        $_GET['settings-updated'] = 'true';
+        $output = $this->render_page();
+        unset( $_GET['settings-updated'] );
+
+        $this->assertStringContainsString( '2 articles are out of date and will be re-sent in the background', $output );
+    }
+
+    public function test_no_saved_notice_without_settings_updated() {
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'send_titles' => true ) ) );
+        $this->assertStringNotContainsString( 'out of date and will be re-sent', $this->render_page() );
+    }
+
+    public function test_metabox_registered_for_background_type() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'background_post_types' => array( 'ogd_article' ) ) ) );
+        $admin = new AI4D_Topics_Admin();
+        $admin->register_metabox_for_current_screen();
+
+        $this->assertNotFalse( has_action( 'add_meta_boxes_ogd_article', array( $admin, 'register_metabox' ) ) );
+        $this->assertNotFalse( has_action( 'add_meta_boxes_post', array( $admin, 'register_metabox' ) ) );
+
+        global $wp_meta_boxes;
+        $wp_meta_boxes = array();
+        set_current_screen( 'ogd_article' );
+        $ogd_id = $this->factory->post->create( array( 'post_type' => 'ogd_article' ) );
+        $admin->register_metabox( get_post( $ogd_id ) );
+        $this->assertArrayHasKey( 'ai4d-topics-metabox', $wp_meta_boxes['ogd_article']['side']['default'] ?? array() );
+        unregister_post_type( 'ogd_article' );
+    }
+
+    public function test_column_registered_for_background_type() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'background_post_types' => array( 'ogd_article' ) ) ) );
+        $admin = new AI4D_Topics_Admin();
+        $admin->register_columns_for_processed_types();
+
+        $this->assertNotFalse( has_filter( 'manage_ogd_article_posts_columns', array( $admin, 'register_column' ) ) );
+        $this->assertNotFalse( has_action( 'manage_ogd_article_posts_custom_column', array( $admin, 'render_column' ) ) );
+        $this->assertNotFalse( has_filter( 'manage_post_posts_columns', array( $admin, 'register_column' ) ) );
+        unregister_post_type( 'ogd_article' );
+    }
+
+    public function test_column_hooks_added_on_admin_init() {
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'background_post_types' => array( 'ogd_article' ) ) ) );
+        // Registered on init, after plugins_loaded, the way OpenGov does it.
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        $this->assertFalse( has_filter( 'manage_ogd_article_posts_columns' ) );
+        remove_all_actions( 'admin_init' ); // core's own callbacks call out to wordpress.org
+        ( new AI4D_Topics_Admin() )->register_admin_init_hooks(); // what ai4d_topics_bootstrap() does in the admin
+
+        do_action( 'admin_init' );
+
+        $this->assertNotFalse( has_filter( 'manage_ogd_article_posts_columns' ) );
+        unregister_post_type( 'ogd_article' );
+    }
+
+    public function test_metabox_shows_group_sent_out_of_date_and_suggestions() {
+        register_post_type( 'ogd_article', array( 'public' => true ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array(
+            'background_post_types' => array( 'ogd_article' ),
+            'similar_show'          => true,
+        ) ) );
+        $consultation = $this->factory->post->create( array( 'post_status' => 'publish', 'post_title' => 'Συμβουλευτική Α', 'post_type' => 'post' ) );
+        $other_cons   = $this->factory->post->create( array( 'post_status' => 'publish', 'post_title' => 'Διαβούλευση Β', 'post_type' => 'post' ) );
+        $post_id = $this->factory->post->create( array( 'post_type' => 'ogd_article', 'post_status' => 'publish', 'post_content' => 'Κείμενο' ) );
+        $shown   = $this->factory->post->create( array( 'post_type' => 'ogd_article', 'post_status' => 'publish', 'post_title' => 'Εμφανιζόμενο', 'post_content' => 'Κείμενο 2' ) );
+        $hidden  = $this->factory->post->create( array( 'post_type' => 'ogd_article', 'post_status' => 'draft', 'post_title' => 'Κρυμμένο', 'post_content' => 'Κείμενο 3' ) );
+
+        update_post_meta( $post_id, '_ai4d_group', (string) $consultation );
+        update_post_meta( $post_id, '_ai4d_extracted_at', 1700000000 );
+        update_post_meta( $post_id, '_ai4d_sent_hash', 'stale' );
+        update_post_meta( $post_id, '_ai4d_similar', wp_slash( wp_json_encode( array(
+            'fetched_at' => 1700000100,
+            'profile'    => 'el-mpnet-body',
+            'threshold'  => 0.8123,
+            'items'      => array(
+                array( 'id' => $shown, 'score' => 0.91, 'group' => (string) $other_cons ),
+                array( 'id' => $hidden, 'score' => 0.85, 'group' => (string) $other_cons ),
+            ),
+        ) ) ) );
+
+        ob_start();
+        ( new AI4D_Topics_Admin() )->render_metabox( get_post( $post_id ) );
+        $output = ob_get_clean();
+        unregister_post_type( 'ogd_article' );
+
+        $this->assertStringContainsString( 'Συμβουλευτική Α', $output );
+        $this->assertStringContainsString( 'Out of date', $output );
+        $this->assertStringContainsString( 'Last sent', $output );
+        $this->assertStringContainsString( 'Εμφανιζόμενο', $output );
+        $this->assertStringContainsString( '0.91', $output );
+        $this->assertStringContainsString( 'Διαβούλευση Β', $output );
+        $this->assertStringContainsString( 'el-mpnet-body', $output );
+        $this->assertStringContainsString( '0.8123', $output );
+        $this->assertStringContainsString( '2023-11-14', $output ); // fetched_at
+        $this->assertSame( 1, substr_count( $output, '(hidden on the page)' ) );
+        $this->assertMatchesRegularExpression( '/Κρυμμένο.*\(hidden on the page\)/su', $output );
+    }
+
+    public function test_reextract_refreshes_suggestions_with_all_switches_off() {
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body' ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'backend_url' => 'https://api.example.com' ) ) );
+        wp_clear_scheduled_hook( 'ai4d_topics_runner' );
+        $_REQUEST = array( 'post_id' => $post_id, '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_RE_EXTRACT ) );
+        $urls = array();
+        $this->stub_http( $urls );
+
+        $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_reextract_action() );
+
+        $this->assertCount( 2, $urls );
+        $this->assertStringContainsString( 'extract', $urls[0] );
+        $this->assertStringContainsString( '/similar', $urls[1] );
+        $this->assertNotEmpty( get_post_meta( $post_id, '_ai4d_similar', true ) );
+        $this->assertFalse( wp_next_scheduled( 'ai4d_topics_runner' ) );
+    }
+
+    public function test_reextract_catches_exceptions() {
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body' ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'backend_url' => 'https://api.example.com' ) ) );
+        $_REQUEST = array( 'post_id' => $post_id, '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_RE_EXTRACT ) );
+        $urls = array();
+        $this->stub_http( $urls );
+
+        $suggestions = $this->createMock( AI4D_Topics_Suggestions::class );
+        $suggestions->method( 'refresh' )->willThrowException( new RuntimeException( 'boom' ) );
+
+        $admin = new AI4D_Topics_Admin( null, $suggestions );
+        $this->assertFalse( $admin->handle_reextract_action() );
+
+        $found = false;
+        foreach ( AI4D_Topics_Log::get_all() as $e ) {
+            if ( strpos( $e['message'], 'boom' ) !== false ) {
+                $found = true;
+            }
+        }
+        $this->assertTrue( $found, 'no log row for the exception' );
+    }
+
+    public function test_reextract_does_not_refresh_suggestions_when_extract_failed() {
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body' ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'backend_url' => 'https://api.example.com' ) ) );
+        $_REQUEST = array( 'post_id' => $post_id, '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_RE_EXTRACT ) );
+        $urls = array();
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$urls ) {
+            $urls[] = $url;
+            return new WP_Error( 'http_request_failed', 'down' );
+        }, 10, 3 );
+
+        $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_reextract_action() );
+        $this->assertCount( 1, $urls );
     }
 }

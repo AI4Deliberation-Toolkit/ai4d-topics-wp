@@ -17,9 +17,39 @@ class AI4D_Topics_Admin {
     const NONCE_CLEAR = 'ai4d_topics_clear';
 
     private $extractor;
+    private $suggestions;
 
-    public function __construct( ?AI4D_Topics_Extractor $extractor = null ) {
-        $this->extractor = $extractor ?: new AI4D_Topics_Extractor();
+    public function __construct( ?AI4D_Topics_Extractor $extractor = null, ?AI4D_Topics_Suggestions $suggestions = null ) {
+        $this->extractor   = $extractor ?: new AI4D_Topics_Extractor();
+        $this->suggestions = $suggestions;
+    }
+
+    /** Built on first use, with its own client of the same connection. */
+    private function suggestions(): AI4D_Topics_Suggestions {
+        if ( $this->suggestions === null ) {
+            $this->suggestions = new AI4D_Topics_Suggestions( null, $this->extractor );
+        }
+        return $this->suggestions;
+    }
+
+    /**
+     * Metabox and column hooks for the processed types, added on admin_init so
+     * post types registered on init (OpenGov's) are covered (decision 24).
+     */
+    public function register_admin_init_hooks(): void {
+        add_action( 'admin_init', array( $this, 'register_metabox_for_current_screen' ) );
+        add_action( 'admin_init', array( $this, 'register_columns_for_processed_types' ) );
+    }
+
+    public function register_columns_for_processed_types(): void {
+        try {
+            foreach ( AI4D_Topics_Settings::processed_types() as $type ) {
+                add_filter( 'manage_' . $type . '_posts_columns', array( $this, 'register_column' ) );
+                add_action( 'manage_' . $type . '_posts_custom_column', array( $this, 'render_column' ), 10, 2 );
+            }
+        } catch ( \Throwable $e ) {
+            AI4D_Topics_Log::append( 'admin_error', 0, 'admin hook error in ' . __FUNCTION__ . ': ' . $e->getMessage() );
+        }
     }
 
     public function register_settings_page(): void {
@@ -132,6 +162,91 @@ class AI4D_Topics_Admin {
                         </tr>
                     </table>
 
+                    <h2>Consultations and similar articles</h2>
+                    <?php $this->render_consultation_notices( $settings ); ?>
+                    <table class="form-table">
+                        <tr>
+                            <th><label for="send_groups">Send consultation</label></th>
+                            <td>
+                                <input type="checkbox" name="ai4d_topics_settings[send_groups]" id="send_groups" value="1"
+                                    <?php checked( $settings['send_groups'] ); ?> />
+                                <span class="description">Send the consultation each article belongs to, so suggestions can skip its own consultation.</span>
+                                <?php $this->render_eligible_note(); ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="send_titles">Send titles</label></th>
+                            <td>
+                                <input type="checkbox" name="ai4d_topics_settings[send_titles]" id="send_titles" value="1"
+                                    <?php checked( $settings['send_titles'] ); ?> />
+                                <span class="description">Switch on only after the toolkit profile is rebuilt from title and body.</span>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label>Background post types</label></th>
+                            <td>
+                                <?php foreach ( $this->background_type_choices( $settings ) as $type => $type_label ): ?>
+                                    <label>
+                                        <input type="checkbox" name="ai4d_topics_settings[background_post_types][]"
+                                               value="<?php echo esc_attr( $type ); ?>"
+                                            <?php checked( in_array( $type, (array) $settings['background_post_types'], true ) ); ?> />
+                                        <?php echo esc_html( $type_label ); ?> <code><?php echo esc_html( $type ); ?></code>
+                                    </label><br>
+                                <?php endforeach; ?>
+                                <p class="description">Processed only by the background runner, never on save (e.g. OpenGov articles).</p>
+                                <?php $this->render_eligible_note(); ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="consultation_tag">Consultation tag</label></th>
+                            <td>
+                                <input name="ai4d_topics_settings[consultation_tag]" id="consultation_tag"
+                                       value="<?php echo esc_attr( $settings['consultation_tag'] ); ?>" />
+                                <p class="description">Tag slug marking posts that are consultations; their Query Loop defines their articles.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="skip_titles">Skip titles</label></th>
+                            <td>
+                                <textarea name="ai4d_topics_settings[skip_titles]" id="skip_titles" rows="4" class="large-text"><?php echo esc_textarea( implode( "\n", (array) $settings['skip_titles'] ) ); ?></textarea>
+                                <p class="description">One title per line. Articles with these titles are never sent and never suggested
+                                (case, accents and spacing are ignored).</p>
+                                <?php $this->render_eligible_note(); ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_show">Show similar articles</label></th>
+                            <td>
+                                <input type="checkbox" name="ai4d_topics_settings[similar_show]" id="similar_show" value="1"
+                                    <?php checked( $settings['similar_show'] ); ?> />
+                                <span class="description">Show a block of similar articles from other consultations under each article.</span>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_count">Items shown</label></th>
+                            <td><input type="number" min="1" max="5" name="ai4d_topics_settings[similar_count]" id="similar_count"
+                                       value="<?php echo esc_attr( $settings['similar_count'] ); ?>" /></td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_header_text">Block heading</label></th>
+                            <td><input name="ai4d_topics_settings[similar_header_text]" id="similar_header_text" class="regular-text"
+                                       value="<?php echo esc_attr( $settings['similar_header_text'] ); ?>" /></td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_min_percentile">Minimum percentile</label></th>
+                            <td>
+                                <select name="ai4d_topics_settings[similar_min_percentile]" id="similar_min_percentile">
+                                    <option value="" <?php selected( (string) $settings['similar_min_percentile'], '' ); ?>>Toolkit default</option>
+                                    <?php foreach ( AI4D_Topics_Settings::SIMILAR_PERCENTILES as $percentile ): ?>
+                                        <option value="<?php echo esc_attr( $percentile ); ?>"
+                                            <?php selected( (string) $settings['similar_min_percentile'], $percentile ); ?>><?php echo esc_html( $percentile ); ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <p class="description">For tuning only: how similar an article must be to be suggested.</p>
+                            </td>
+                        </tr>
+                    </table>
+
                     <h2>Display</h2>
                     <table class="form-table">
                         <tr>
@@ -212,6 +327,48 @@ class AI4D_Topics_Admin {
         }
     }
 
+    /** Registered public post types a site can hand to the runner (not the inline type). */
+    private function background_type_choices( array $settings ): array {
+        $out = array();
+        foreach ( get_post_types( array( 'public' => true ), 'objects' ) as $type => $obj ) {
+            if ( $type === (string) $settings['post_type'] || $type === 'attachment' ) {
+                continue;
+            }
+            $out[ $type ] = (string) ( $obj->labels->name ?? $type );
+        }
+        return $out;
+    }
+
+    /** The number of eligible articles, by the runner's own scan. Counts pass check_connection false (decision 22). */
+    private function render_eligible_note(): void {
+        try {
+            $scan = ( new AI4D_Topics_Runner( $this->extractor ) )->scan();
+            echo '<p class="description">Currently ' . (int) $scan['eligible'] . ' eligible article'
+                . ( (int) $scan['eligible'] === 1 ? '' : 's' )
+                . '. Changing this setting re-sends them in the background.</p>';
+        } catch ( \Throwable $e ) {
+            AI4D_Topics_Log::append( 'admin_error', 0, 'admin render error in ' . __FUNCTION__ . ': ' . $e->getMessage() );
+        }
+    }
+
+    /** After a save: how many articles are now out of date (those due now plus those waiting on a retry). */
+    private function render_consultation_notices( array $settings ): void {
+        if ( empty( $_GET['settings-updated'] ) || ! AI4D_Topics_Settings::runner_active( $settings ) ) {
+            return;
+        }
+        try {
+            $scan = ( new AI4D_Topics_Runner( $this->extractor ) )->scan();
+            $n    = count( $scan['out_of_date'] ) + count( $scan['retry_waiting'] );
+            if ( $n > 0 ) {
+                echo '<div class="notice notice-info inline"><p>'
+                    . (int) $n . ( $n === 1 ? ' article is' : ' articles are' )
+                    . ' out of date and will be re-sent in the background.</p></div>';
+            }
+        } catch ( \Throwable $e ) {
+            AI4D_Topics_Log::append( 'admin_error', 0, 'admin render error in ' . __FUNCTION__ . ': ' . $e->getMessage() );
+        }
+    }
+
     /**
      * A write-only key field: never prints the stored key. The input renders
      * empty (and autocomplete="new-password" keeps the browser from filling in
@@ -238,8 +395,9 @@ class AI4D_Topics_Admin {
         <?php
     }
 
-    public function register_metabox(): void {
-        $post_type = AI4D_Topics_Settings::get( 'post_type' );
+    /** @param WP_Post|null $post The post being edited (add_meta_boxes_{type} passes it); default: the inline type. */
+    public function register_metabox( $post = null ): void {
+        $post_type = $post instanceof WP_Post ? $post->post_type : AI4D_Topics_Settings::get( 'post_type' );
         add_meta_box(
             'ai4d-topics-metabox',
             'AI4D Topics',
@@ -306,6 +464,8 @@ class AI4D_Topics_Admin {
                 }
             }
 
+            $this->render_similar_details( $post );
+
             // Metaboxes render inside WP's post-edit <form id="post">. HTML disallows
             // nested forms; in Gutenberg this resulted in the click being swallowed
             // (no submission at all). Use anchor links to admin-post.php instead —
@@ -338,6 +498,70 @@ class AI4D_Topics_Admin {
         }
     }
 
+    /** Consultation title for a group id, or '#id' when it can't be found. */
+    private function consultation_label( $group ): string {
+        $id = is_scalar( $group ) ? (int) $group : 0;
+        if ( $id <= 0 ) {
+            return '';
+        }
+        $members = AI4D_Topics_Consultations::members();
+        $title   = (string) ( $members['consultations'][ $id ]['title'] ?? '' );
+        if ( $title === '' ) {
+            $post  = get_post( $id );
+            $title = $post ? (string) $post->post_title : '';
+        }
+        return $title !== '' ? $title : '#' . $id;
+    }
+
+    /** Group sent, last sent, out of date, and the stored suggestions (spec 6.8). */
+    private function render_similar_details( WP_Post $post ): void {
+        $settings = AI4D_Topics_Settings::get_all();
+        $group    = (string) get_post_meta( $post->ID, '_ai4d_group', true );
+        $sent_at  = (int) get_post_meta( $post->ID, '_ai4d_extracted_at', true );
+        $sent     = (string) get_post_meta( $post->ID, '_ai4d_sent_hash', true ) !== '';
+
+        if ( $group !== '' ) {
+            echo '<p><strong>Group sent:</strong> ' . esc_html( $this->consultation_label( $group ) ) . '</p>';
+        }
+        if ( $sent && $sent_at > 0 ) {
+            echo '<p><strong>Last sent:</strong> ' . esc_html( date_i18n( 'Y-m-d H:i', $sent_at ) ) . '</p>';
+        }
+        if ( AI4D_Topics_Settings::runner_active( $settings ) && $this->extractor->is_out_of_date( $post->ID ) ) {
+            echo '<p><strong style="color:#b26200">Out of date</strong> <small>(will be re-sent in the background)</small></p>';
+        }
+
+        $stored = AI4D_Topics_Suggestions::get( $post->ID );
+        if ( $stored === null ) {
+            return;
+        }
+        $items = is_array( $stored['items'] ?? null ) ? $stored['items'] : array();
+        echo '<p><strong>Similar articles</strong> <small>(fetched '
+            . esc_html( date_i18n( 'Y-m-d H:i', (int) ( $stored['fetched_at'] ?? 0 ) ) )
+            . ', profile ' . esc_html( (string) ( $stored['profile'] ?? '—' ) )
+            . ', threshold ' . esc_html( (string) ( $stored['threshold'] ?? '—' ) ) . ')</small></p>';
+        if ( empty( $items ) ) {
+            echo '<p>None.</p>';
+            return;
+        }
+        echo '<ul style="margin-left:1em">';
+        foreach ( $items as $item ) {
+            if ( ! is_array( $item ) || ! isset( $item['id'] ) || ! is_numeric( $item['id'] ) ) {
+                continue;
+            }
+            $other  = get_post( (int) $item['id'] );
+            $title  = $other ? get_the_title( $other ) : '';
+            $label  = $title !== '' ? $title : '#' . (int) $item['id'];
+            $cons   = $this->consultation_label( $item['group'] ?? null );
+            $hidden = AI4D_Topics_Renderer::similar_item_hidden( $other, $post->ID, $group, $settings );
+            echo '<li' . ( $hidden ? ' style="color:#888"' : '' ) . '>' . esc_html( $label )
+                . ' <small>(' . esc_html( number_format( (float) ( $item['score'] ?? 0 ), 2 ) ) . ')</small>'
+                . ( $cons !== '' ? '<br><small>' . esc_html( $cons ) . '</small>' : '' )
+                . ( $hidden ? ' <em>(hidden on the page)</em>' : '' )
+                . '</li>';
+        }
+        echo '</ul>';
+    }
+
     public function handle_reextract_action(): bool {
         // Read from $_REQUEST: link-based invocation passes nonce + post_id in the
         // query string ($_GET); $_REQUEST covers both link and any legacy POST callers.
@@ -356,7 +580,17 @@ class AI4D_Topics_Admin {
         }
         // 'manual': tries even while the toolkit is marked unavailable, and is
         // never skipped as a duplicate (spec 6.0 points 9 and 10).
-        $this->extractor->run( $post_id, 'manual' );
+        // run() never throws; refresh() has no catch-all of its own, so this
+        // handler (a click, never a save) catches around the pair.
+        try {
+            $outcome = $this->extractor->run( $post_id, 'manual' );
+            if ( $outcome === AI4D_Topics_Extractor::OUTCOME_SENT ) {
+                $this->suggestions()->refresh( $post_id );
+            }
+        } catch ( \Throwable $e ) {
+            AI4D_Topics_Log::append( 'admin_error', $post_id, 'admin re-extract error: ' . $e->getMessage() );
+            return false;
+        }
         return true;
     }
 
@@ -410,8 +644,13 @@ class AI4D_Topics_Admin {
     }
 
     public function register_metabox_for_current_screen(): void {
-        $post_type = AI4D_Topics_Settings::get( 'post_type' );
-        add_action( 'add_meta_boxes_' . $post_type, array( $this, 'register_metabox' ) );
+        try {
+            foreach ( AI4D_Topics_Settings::processed_types() as $type ) {
+                add_action( 'add_meta_boxes_' . $type, array( $this, 'register_metabox' ) );
+            }
+        } catch ( \Throwable $e ) {
+            AI4D_Topics_Log::append( 'admin_error', 0, 'admin hook error in ' . __FUNCTION__ . ': ' . $e->getMessage() );
+        }
     }
 
     public function handle_reextract_action_and_redirect(): void {
