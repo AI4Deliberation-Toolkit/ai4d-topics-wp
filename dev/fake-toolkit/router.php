@@ -205,8 +205,16 @@ function fake_similar( string $dir, string $platform, string $id, string $mode )
     ) );
 }
 
+/** Read under a shared lock, so a write in progress can't look like an empty file. */
 function fake_read_seen( string $dir ): array {
-    $seen = json_decode( (string) @file_get_contents( $dir . '/seen.json' ), true );
+    $fh = @fopen( $dir . '/seen.json', 'r' );
+    if ( ! $fh ) {
+        return array();
+    }
+    flock( $fh, LOCK_SH );
+    $seen = json_decode( (string) stream_get_contents( $fh ), true );
+    flock( $fh, LOCK_UN );
+    fclose( $fh );
     return is_array( $seen ) ? $seen : array();
 }
 
