@@ -147,7 +147,11 @@ class AI4D_Topics_API_Client {
         }
 
         $decoded = self::decode_body( $gateway, $response );
-        if ( $decoded === null ) {
+        // Spec §6.0 point 3, same rule as extract: a body with none of the expected
+        // fields must not replace the cached list with an empty one.
+        if ( $decoded === null
+            || ( ! is_array( $decoded['parents'] ?? null ) && ! is_array( $decoded['leaves'] ?? null )
+                && ! is_string( $decoded['version'] ?? null ) ) ) {
             return self::taxonomy_failure( ( $gateway ? 'gateway_' : '' ) . 'malformed_response', self::CLASS_UNAVAILABLE );
         }
 

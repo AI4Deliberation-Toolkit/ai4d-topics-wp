@@ -736,4 +736,37 @@ class Test_API_Client extends WP_UnitTestCase {
             $this->assertFalse( $r['not_found'] );
         }
     }
+
+    /** @dataProvider taxonomy_bodies_without_fields */
+    public function test_taxonomy_without_expected_fields_is_a_failed_call( bool $gateway, string $body, string $expected_error ) {
+        if ( $gateway ) {
+            $this->use_gateway_mode();
+        }
+        $this->stub_http( $this->ok( $body ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_taxonomy();
+        $this->assertSame( $expected_error, $r['error'] );
+        $this->assertSame( 'unavailable', $r['error_class'] );
+        $this->assertNull( $r['payload'] );
+    }
+
+    public function taxonomy_bodies_without_fields(): array {
+        return array(
+            'direct foo'    => array( false, '{"foo":1}', 'malformed_response' ),
+            'direct empty'  => array( false, '{}', 'malformed_response' ),
+            'gateway foo'   => array( true, '{"output":{"foo":1}}', 'gateway_malformed_response' ),
+            'gateway empty' => array( true, '{"output":{}}', 'gateway_malformed_response' ),
+        );
+    }
+
+    public function test_taxonomy_with_fields_but_no_usable_entries_is_a_success() {
+        $this->stub_http( $this->ok( array( 'version' => 'v', 'parents' => array() ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_taxonomy();
+        $this->assertNull( $r['error'] );
+        $this->assertSame( array(), $r['payload']['topics'] );
+        remove_all_filters( 'pre_http_request' );
+        $this->stub_http( $this->ok( array( 'leaves' => array( 'a' => array( 'x' ) ) ) ) );
+        $r = ( new AI4D_Topics_API_Client() )->get_taxonomy();
+        $this->assertNull( $r['error'] );
+        $this->assertSame( array(), $r['payload']['topics'] );
+    }
 }
