@@ -21,17 +21,19 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 export HOST_UID="${HOST_UID:-$(id -u)}" HOST_GID="${HOST_GID:-$(id -g)}"
-PROJECT=ai4d-wp-sandbox
+# The demo-only override of check-sandbox.sh never applies here.
+unset SANDBOX_COMPOSE_FILE
+# shellcheck source=lib-sandbox.sh
+. "$HERE/lib-sandbox.sh"
+PROJECT="$SANDBOX_PROJECT"
 dc() { docker compose -p "$PROJECT" --project-directory "$HERE" -f "$HERE/docker-compose.yml" "$@"; }
 
-# Fail closed here too (e.g. `up` failing half way): stop the project.
+# Fail closed here too (e.g. `up` failing half way): stop the project, verified.
 on_exit() {
     local rc=$?
     if [ "$rc" -ne 0 ]; then
-        ids="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)"
-        # shellcheck disable=SC2086
-        [ -z "$ids" ] || docker stop $ids >/dev/null 2>&1 || true
-        echo "setup.sh failed: project $PROJECT stopped (volumes kept)." >&2
+        echo "setup.sh failed; stopping project $PROJECT." >&2
+        sandbox_stop_project || true
     fi
     exit "$rc"
 }

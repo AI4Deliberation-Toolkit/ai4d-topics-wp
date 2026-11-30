@@ -8,7 +8,8 @@
 #           ports, DNS, no host-level privileges) and the images being present
 #           locally (so nothing is pulled implicitly). setup.sh runs it before
 #           `up`.
-#   live    needs the stack up: the live network and containers, then probes
+#   live    needs the stack up: the images again (it runs `run cli`), the
+#           live network and containers, then probes
 #           from inside them (DNS, raw UDP DNS, TCP to a name and to a raw IP,
 #           raw PHP curl), the fake toolkit answering, and WordPress's own HTTP
 #           block. Also probes the host's listening ports through the sandbox
@@ -22,17 +23,21 @@
 #
 # FAILS CLOSED: on any failure (or any unexpected error) it stops every
 # container of the project (volumes kept), so a site with a route out never
-# stays reachable.
+# stays reachable. The stop is verified; if docker can't list or stop them it
+# says so loudly (lib-sandbox.sh).
 #
 # SANDBOX_COMPOSE_FILE (default docker-compose.yml next to this script) points
-# the check at another compose file; it exists only to demonstrate failures.
+# the check at another compose file; it exists only to demonstrate failures by
+# running this script directly. setup.sh and wp.sh unset it.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 export HOST_UID="${HOST_UID:-$(id -u)}" HOST_GID="${HOST_GID:-$(id -g)}"
 
-PROJECT=ai4d-wp-sandbox
+# shellcheck source=lib-sandbox.sh
+. "$HERE/lib-sandbox.sh"
+PROJECT="$SANDBOX_PROJECT"
 NETWORK="${PROJECT}_sandbox"
 COMPOSE_FILE_PATH="${SANDBOX_COMPOSE_FILE:-$HERE/docker-compose.yml}"
 OUTSIDE_NAME=example.com
@@ -49,23 +54,11 @@ for arg in "$@"; do
     esac
 done
 
-stop_project() {
-    local ids
-    ids="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)"
-    if [ -n "$ids" ]; then
-        # shellcheck disable=SC2086
-        docker stop $ids >/dev/null 2>&1 || true
-        echo "SANDBOX: stopped every container of project $PROJECT (volumes kept)." >&2
-    else
-        echo "SANDBOX: no container of project $PROJECT is running." >&2
-    fi
-}
-
 # Any non-zero exit (a failed check, an unexpected error, Ctrl-C) stops the project.
 on_exit() {
     local rc=$?
     if [ "$rc" -ne 0 ]; then
-        stop_project
+        sandbox_stop_project || true
     fi
     exit "$rc"
 }
@@ -78,23 +71,39 @@ warn() { echo "WARN $*"; }
 # The project name is pinned, so COMPOSE_PROJECT_NAME can't point elsewhere.
 dc() { docker compose -p "$PROJECT" --project-directory "$HERE" -f "$COMPOSE_FILE_PATH" "$@"; }
 
+# The resolved configuration (cli profile included); a compose error is a FAIL
+# with its own message, never a parse error further down.
+config_json() {
+    local out
+    out="$(dc --profile cli config --format json)" \
+        || fail "docker compose config rejects $COMPOSE_FILE_PATH (see above)"
+    printf '%s' "$out"
+}
+
 # --- config phase (no containers needed) -----------------------------------
 
 check_config() {
     # Every service, including the cli (profile cli, run on demand): only front
     # may be on another network or publish a port; nobody gets host-level powers.
-    dc --profile cli config --format json | python3 -c '
+    local cfg
+    cfg="$(config_json)" || exit 1
+    python3 -c '
 import json, sys
 cfg = json.load(sys.stdin)
 bad = []
 forbidden = ("privileged", "cap_add", "sysctls", "extra_hosts", "devices",
-             "network_mode", "pid", "ipc")
+             "network_mode", "pid", "ipc", "security_opt", "userns_mode",
+             "cgroup_parent")
 for name, svc in cfg["services"].items():
     nets = sorted((svc.get("networks") or {}).keys())
     ports = svc.get("ports") or []
     for key in forbidden:
         if svc.get(key):
             bad.append("%s sets %s" % (name, key))
+    for vol in svc.get("volumes") or []:
+        ends = [str(vol.get(k) or "").rstrip("/") for k in ("source", "target")]
+        if any(e.endswith("docker.sock") for e in ends):
+            bad.append("%s mounts the Docker socket (%s -> %s)" % (name, vol.get("source"), vol.get("target")))
     if name == "front":
         if nets != ["front", "sandbox"]:
             bad.append("front is on %s" % nets)
@@ -117,17 +126,37 @@ if not (cfg.get("networks", {}).get("sandbox") or {}).get("internal"):
     bad.append("the sandbox network is not internal")
 if bad:
     print("\n".join(bad)); sys.exit(1)
-' || fail "the compose configuration breaks the sandbox (see above)"
+' <<<"$cfg" || fail "the compose configuration breaks the sandbox (see above)"
     ok "configuration: only front leaves the internal network, publishing 127.0.0.1:8080 only; no host-level privileges"
+}
 
-    # Images must already be local: `up --pull never` and `run` then never pull.
-    local images missing=""
-    images="$(dc --profile cli config --images | sort -u)"
+# Images must already be local, so `up --pull never` and `run` never pull.
+# Exactly one non-empty image per expected service, so it can't pass vacuously.
+# Runs in both phases (the live phase calls `run cli`).
+check_images() {
+    local cfg pairs images missing="" image
+    cfg="$(config_json)" || exit 1
+    pairs="$(python3 -c '
+import json, sys
+cfg = json.load(sys.stdin)
+expected = {"db", "wordpress", "cli", "fake-toolkit", "front"}
+services = cfg.get("services") or {}
+if set(services) != expected:
+    print("services are %s, expected %s" % (sorted(services), sorted(expected))); sys.exit(1)
+for name in sorted(services):
+    image = (services[name].get("image") or "").strip()
+    if not image:
+        print("service %s has no image" % name); sys.exit(1)
+    print(image)
+' <<<"$cfg")" || fail "image list: $pairs"
+    images="$(sort -u <<<"$pairs" | xargs)"
+    [ "$(wc -l <<<"$pairs")" -eq 5 ] && [ -n "$images" ] \
+        || fail "image list: expected one image for each of 5 services, got '$pairs'"
     for image in $images; do
         docker image inspect "$image" >/dev/null 2>&1 || missing="$missing $image"
     done
     [ -z "$missing" ] || fail "image(s) not pulled:$missing (run ./setup.sh --pull)"
-    ok "all images are local:" $images
+    ok "all 5 service images are local: $images"
 }
 
 # --- live phase (stack up) --------------------------------------------------
@@ -135,6 +164,8 @@ if bad:
 in_php() { dc exec -T "$1" php -r "$2"; }
 
 check_live() {
+    check_images
+
     [ "$(docker network inspect -f '{{.Internal}}' "$NETWORK" 2>/dev/null)" = "true" ] \
         || fail "network $NETWORK is missing or not internal"
     ok "network $NETWORK is internal"
@@ -218,7 +249,7 @@ check_host_listeners() {
     fi
     # Listeners on all IPv4 addresses or on the gateway address itself.
     ports="$(ss -ltnH 2>/dev/null | awk '{print $4}' \
-        | grep -E "^(0\.0\.0\.0|\*|${gw//./\\.}):[0-9]+$" | sed -E 's/.*://' | sort -un | head -20 | xargs)"
+        | grep -E "^(0\.0\.0\.0|\*|${gw//./\\.}):[0-9]+$" | sed -E 's/.*://' | sort -un | head -20 | xargs || true)"
     if [ -z "$ports" ]; then
         ok "host listeners: none on all addresses or on the gateway $gw"
         return 0
@@ -251,7 +282,7 @@ check_wp_layer() {
 }
 
 case "$PHASE" in
-    config) check_config ;;
+    config) check_config; check_images ;;
     live)   check_live ;;
     all)    check_config; check_live ;;
 esac

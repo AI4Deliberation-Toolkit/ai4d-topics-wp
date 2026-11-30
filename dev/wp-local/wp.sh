@@ -11,7 +11,11 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export HOST_UID="${HOST_UID:-$(id -u)}" HOST_GID="${HOST_GID:-$(id -g)}"
-PROJECT=ai4d-wp-sandbox
+# The demo-only override of check-sandbox.sh never applies here.
+unset SANDBOX_COMPOSE_FILE
+# shellcheck source=lib-sandbox.sh
+. "$HERE/lib-sandbox.sh"
+PROJECT="$SANDBOX_PROJECT"
 
 # </dev/null: the check's own docker calls must not eat stdin meant for wp.
 "$HERE/check-sandbox.sh" all >&2 </dev/null
