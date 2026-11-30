@@ -325,6 +325,11 @@ class AI4D_Topics_Settings {
         } else {
             $t = strtolower( $t );
         }
+        // Full case folding decomposes ΐ/ΰ (and NFD input is already split): drop combining marks.
+        $m = preg_replace( '/\p{Mn}+/u', '', $t );
+        if ( is_string( $m ) ) {
+            $t = $m;
+        }
         return strtr( $t, array(
             'ά' => 'α', 'έ' => 'ε', 'ή' => 'η', 'ί' => 'ι', 'ό' => 'ο', 'ύ' => 'υ', 'ώ' => 'ω',
             'ϊ' => 'ι', 'ΐ' => 'ι', 'ϋ' => 'υ', 'ΰ' => 'υ',

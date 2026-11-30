@@ -276,6 +276,12 @@ class Test_Settings extends WP_UnitTestCase {
         $this->assertTrue( AI4D_Topics_Settings::is_skip_title( 'γενικές  παρατηρήσεις', $settings ) );
         $this->assertFalse( AI4D_Topics_Settings::is_skip_title( 'Γενικές Παρατηρήσεις 2', $settings ) );
         $this->assertFalse( AI4D_Topics_Settings::is_skip_title( '', $settings ) );
+
+        // ΐ / ΰ decompose under case folding; decomposed (NFD) input must match too.
+        $settings['skip_titles'] = array( 'Μαΐου' );
+        $this->assertTrue( AI4D_Topics_Settings::is_skip_title( 'ΜΑΙΟΥ', $settings ) );
+        $this->assertTrue( AI4D_Topics_Settings::is_skip_title( 'ΜΑΪΟΥ', $settings ) );
+        $this->assertTrue( AI4D_Topics_Settings::is_skip_title( "Μαι\u{0308}\u{0301}ου", $settings ) );
     }
 
     public function test_sanitize_drops_unknown_keys_still() {
