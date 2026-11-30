@@ -28,6 +28,14 @@
  *   access.log   one line per request
  */
 
+// Dev only: answer nothing outside PHP's built-in server (php -S), so a copy
+// that ends up in a built plugin is inert.
+if ( PHP_SAPI !== 'cli-server' ) {
+    http_response_code( 404 );
+    exit;
+}
+
+
 const TAXONOMY_VERSION = 'fake-1';
 const THRESHOLD        = 0.4;
 const SIMILAR_ITEMS    = 3;
