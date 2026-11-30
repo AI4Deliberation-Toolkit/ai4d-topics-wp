@@ -1,5 +1,5 @@
 <?php
-class Test_Renderer extends WP_UnitTestCase {
+class Test_Renderer extends AI4D_Topics_Test_Case {
 
     public function setUp(): void {
         parent::setUp();
@@ -15,6 +15,11 @@ class Test_Renderer extends WP_UnitTestCase {
         delete_option( 'ai4d_topics_taxonomy_stale' );
         unset( $GLOBALS['post'] );  // tests set this manually; clear to avoid leakage
         parent::tearDown();
+    }
+
+    private function enter_main_loop( int $post_id ): void {
+        $this->go_to( get_permalink( $post_id ) );
+        $GLOBALS['wp_query']->the_post();
     }
 
     public function test_resolver_uses_cached_payload_when_fresh() {
@@ -40,7 +45,7 @@ class Test_Renderer extends WP_UnitTestCase {
             'error'        => null,
         ) );
 
-        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->load_taxonomy();
+        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->refresh_taxonomy();
         $this->assertEquals( 'Περιβάλλον', $taxonomy['topics'][0]['label'] );
 
         $cached = get_transient( 'ai4d_topics_taxonomy' );
@@ -63,7 +68,7 @@ class Test_Renderer extends WP_UnitTestCase {
             'payload' => null, 'etag' => null, 'not_modified' => false, 'error' => 'http_request_failed',
         ) );
 
-        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->load_taxonomy();
+        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->refresh_taxonomy();
         $this->assertEquals( 'Περιβάλλον', $taxonomy['topics'][0]['label'] );
 
         delete_option( 'ai4d_topics_taxonomy_stale' );
@@ -80,7 +85,7 @@ class Test_Renderer extends WP_UnitTestCase {
             'payload' => null, 'etag' => null, 'not_modified' => true, 'error' => null,
         ) );
 
-        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->load_taxonomy();
+        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->refresh_taxonomy();
         $this->assertEquals( 'Περιβάλλον', $taxonomy['topics'][0]['label'] );
         $this->assertIsArray( get_transient( 'ai4d_topics_taxonomy' ) );
 
@@ -93,7 +98,7 @@ class Test_Renderer extends WP_UnitTestCase {
             'payload' => null, 'etag' => null, 'not_modified' => false, 'error' => 'http_request_failed',
         ) );
 
-        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->load_taxonomy();
+        $taxonomy = ( new AI4D_Topics_Renderer( $client ) )->refresh_taxonomy();
         $this->assertEquals( array( 'topics' => array() ), $taxonomy );
     }
 
@@ -118,7 +123,7 @@ class Test_Renderer extends WP_UnitTestCase {
             'payload' => null, 'etag' => null, 'not_modified' => true, 'error' => null,
         ) );
 
-        $result = ( new AI4D_Topics_Renderer( $client ) )->load_taxonomy();
+        $result = ( new AI4D_Topics_Renderer( $client ) )->refresh_taxonomy();
         $this->assertEquals( array( 'topics' => array() ), $result );
         $this->assertFalse( get_transient( 'ai4d_topics_taxonomy' ) );  // self-healed
     }
@@ -472,8 +477,7 @@ class Test_Renderer extends WP_UnitTestCase {
         $post_id = $this->factory->post->create( array( 'post_status' => 'publish' ) );
         $renderer = new AI4D_Topics_Renderer();
         $original = '<p>Original content.</p>';
-        $GLOBALS['post'] = get_post( $post_id );
-        setup_postdata( $GLOBALS['post'] );
+        $this->enter_main_loop( $post_id );
 
         $result = $renderer->filter_content( $original );
         $this->assertEquals( $original, $result );
@@ -482,8 +486,7 @@ class Test_Renderer extends WP_UnitTestCase {
     public function test_filter_returns_original_content_when_meta_malformed() {
         $post_id = $this->factory->post->create( array( 'post_status' => 'publish' ) );
         update_post_meta( $post_id, '_ai4d_topics', 'not-json' );
-        $GLOBALS['post'] = get_post( $post_id );
-        setup_postdata( $GLOBALS['post'] );
+        $this->enter_main_loop( $post_id );
 
         $renderer = new AI4D_Topics_Renderer();
         $result = $renderer->filter_content( '<p>x</p>' );
@@ -502,9 +505,7 @@ class Test_Renderer extends WP_UnitTestCase {
         update_post_meta( $post_id, '_ai4d_topics', wp_json_encode( array(
             array( 'slug' => 'env', 'score' => 3.0, 'kind' => 'parent' ),
         ) ) );
-        $this->go_to( get_permalink( $post_id ) );  // make is_singular() return true
-        $GLOBALS['post'] = get_post( $post_id );
-        setup_postdata( $GLOBALS['post'] );
+        $this->enter_main_loop( $post_id );
 
         $renderer = new AI4D_Topics_Renderer();
         $result = $renderer->filter_content( '<p>Article body.</p>' );
@@ -520,8 +521,7 @@ class Test_Renderer extends WP_UnitTestCase {
 
         $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_type' => 'post' ) );
         update_post_meta( $post_id, '_ai4d_topics', wp_json_encode( array( array( 'slug' => 'env', 'score' => 0.9, 'kind' => 'parent' ) ) ) );
-        $GLOBALS['post'] = get_post( $post_id );
-        setup_postdata( $GLOBALS['post'] );
+        $this->enter_main_loop( $post_id );
 
         $renderer = new AI4D_Topics_Renderer();
         $result = $renderer->filter_content( '<p>x</p>' );
@@ -535,17 +535,17 @@ class Test_Renderer extends WP_UnitTestCase {
         update_post_meta( $post_id, '_ai4d_topics', wp_json_encode( array(
             array( 'slug' => 'env', 'score' => 0.9, 'kind' => 'parent' ),
         ) ) );
-        $this->go_to( get_permalink( $post_id ) );  // make is_singular() return true
-        $GLOBALS['post'] = get_post( $post_id );
-        setup_postdata( $GLOBALS['post'] );
+        $this->enter_main_loop( $post_id );
 
-        $client = $this->createMock( AI4D_Topics_API_Client::class );
-        $client->method( 'get_taxonomy' )->willThrowException( new Exception( 'boom' ) );
-        $renderer = new AI4D_Topics_Renderer( $client );
+        add_filter( 'pre_option_ai4d_topics_settings', function () {
+            throw new Exception( 'boom' );
+        } );
+        $renderer = new AI4D_Topics_Renderer();
 
         $result = $renderer->filter_content( '<p>Article body.</p>' );
         $this->assertEquals( '<p>Article body.</p>', $result );
 
+        remove_all_filters( 'pre_option_ai4d_topics_settings' );
         $events = AI4D_Topics_Log::get_all();
         $this->assertNotEmpty( $events );
         $this->assertEquals( 'render_error', $events[0]['type'] );
@@ -558,7 +558,7 @@ class Test_Renderer extends WP_UnitTestCase {
         $client = $this->createMock( AI4D_Topics_API_Client::class );
         $client->expects( $this->once() )->method( 'get_taxonomy' )->willReturn( array( 'payload' => null, 'etag' => null, 'not_modified' => false, 'error' => 'http_request_failed' ) );
         $renderer = new AI4D_Topics_Renderer( $client );
-        $this->assertSame( 'Περιβάλλον', $renderer->load_taxonomy()['topics'][0]['label'] );
+        $this->assertSame( 'Περιβάλλον', $renderer->refresh_taxonomy()['topics'][0]['label'] );
         $this->assertSame( 'Περιβάλλον', $renderer->load_taxonomy()['topics'][0]['label'] ); // served from the backoff, no second fetch
         $this->assertEqualsWithDelta( time() + 300, (int) get_option( '_transient_timeout_ai4d_topics_taxonomy' ), 5 );
     }
@@ -566,7 +566,7 @@ class Test_Renderer extends WP_UnitTestCase {
     public function test_failure_without_stale_list_sets_no_backoff() {
         $client = $this->createMock( AI4D_Topics_API_Client::class );
         $client->method( 'get_taxonomy' )->willReturn( array( 'payload' => null, 'etag' => null, 'not_modified' => false, 'error' => 'backend_503' ) );
-        ( new AI4D_Topics_Renderer( $client ) )->load_taxonomy();
+        ( new AI4D_Topics_Renderer( $client ) )->refresh_taxonomy();
         $this->assertFalse( get_transient( 'ai4d_topics_taxonomy' ) );
     }
 
@@ -577,7 +577,7 @@ class Test_Renderer extends WP_UnitTestCase {
             $sent = $args['headers']['If-None-Match'] ?? null;
             return array( 'response' => array( 'code' => 304 ), 'body' => '', 'headers' => array() );
         }, 10, 2 );
-        $taxonomy = ( new AI4D_Topics_Renderer() )->load_taxonomy();
+        $taxonomy = ( new AI4D_Topics_Renderer() )->refresh_taxonomy();
         $this->assertSame( '"v-el"', $sent );
         $this->assertSame( 'Περιβάλλον', $taxonomy['topics'][0]['label'] );
         $this->assertIsArray( get_transient( 'ai4d_topics_taxonomy' ) );
@@ -591,8 +591,121 @@ class Test_Renderer extends WP_UnitTestCase {
             return array( 'response' => array( 'code' => 200 ), 'headers' => array( 'etag' => '"v-el"' ),
                 'body' => wp_json_encode( array( 'version' => 'v', 'language' => 'el', 'parents' => array(), 'leaves' => array(), 'hierarchy' => array() ) ) );
         }, 10, 2 );
-        ( new AI4D_Topics_Renderer() )->load_taxonomy();
+        ( new AI4D_Topics_Renderer() )->refresh_taxonomy();
         $this->assertSame( 'W/"v-el"', $sent );
         $this->assertSame( '"v-el"', get_option( 'ai4d_topics_taxonomy_stale' )['etag'] );
+    }
+
+    private function recording_stub( array &$urls, $answer = null ): void {
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$urls, $answer ) {
+            $urls[] = $url;
+            if ( is_callable( $answer ) ) {
+                $r = $answer( $url );
+                if ( $r !== null ) {
+                    return $r;
+                }
+            }
+            return new WP_Error( 'http_request_failed', 'recorded' );
+        }, 10, 3 );
+    }
+
+    private function post_with_topics(): int {
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish' ) );
+        update_post_meta( $post_id, '_ai4d_topics', wp_slash( wp_json_encode( array(
+            array( 'slug' => 'env', 'score' => 3.0, 'kind' => 'parent' ),
+            array( 'slug' => 'waste', 'score' => 3.0, 'kind' => 'leaf', 'parent' => 'env', 'label' => 'Αποβλήτων' ),
+        ) ) ) );
+        return $post_id;
+    }
+
+    private function stale_option(): void {
+        update_option( 'ai4d_topics_taxonomy_stale', array(
+            'payload' => array( 'topics' => array( array( 'slug' => 'env', 'label' => 'Περιβάλλον' ) ) ),
+            'etag'    => '"x"',
+        ), false );
+    }
+
+    public function test_render_makes_no_http_call() {
+        $this->stale_option();
+        $urls = array();
+        $this->recording_stub( $urls );
+        wp_clear_scheduled_hook( 'ai4d_topics_taxonomy_refresh' );
+        $post_id = $this->post_with_topics();
+        $this->enter_main_loop( $post_id );
+
+        $html = ( new AI4D_Topics_Renderer() )->filter_content( '<p>Body</p>' );
+
+        $this->assertSame( array(), $urls );
+        $this->assertStringContainsString( 'Περιβάλλον', $html );
+        $this->assertNotFalse( wp_next_scheduled( 'ai4d_topics_taxonomy_refresh' ) );
+    }
+
+    public function test_render_without_any_cache_uses_stored_labels() {
+        $urls = array();
+        $this->recording_stub( $urls );
+        $post_id = $this->post_with_topics();
+        $this->enter_main_loop( $post_id );
+
+        $html = ( new AI4D_Topics_Renderer() )->filter_content( '<p>Body</p>' );
+
+        $this->assertSame( array(), $urls );
+        $this->assertStringContainsString( 'Αποβλήτων', $html );
+    }
+
+    public function test_refresh_event_fetches_and_fills_cache() {
+        $urls = array();
+        $this->recording_stub( $urls, function ( $url ) {
+            return array( 'response' => array( 'code' => 200 ), 'headers' => array( 'etag' => '"v"' ),
+                'body' => wp_json_encode( array( 'version' => 'v', 'language' => 'el',
+                    'parents' => array( 'env' => 'Περιβάλλον' ), 'leaves' => array(), 'hierarchy' => array() ) ) );
+        } );
+        // The handler is the one ai4d_topics_bootstrap() registered.
+        do_action( 'ai4d_topics_taxonomy_refresh' );
+
+        $this->assertCount( 1, $urls );
+        $this->assertIsArray( get_transient( 'ai4d_topics_taxonomy' ) );
+        $this->assertIsArray( get_option( 'ai4d_topics_taxonomy_stale' ) );
+    }
+
+    public function test_not_rendered_outside_main_loop() {
+        $post_id = $this->post_with_topics();
+        $this->go_to( get_permalink( $post_id ) );  // no the_post()
+        $GLOBALS['post'] = get_post( $post_id );
+
+        $this->assertSame( '<p>x</p>', ( new AI4D_Topics_Renderer() )->filter_content( '<p>x</p>' ) );
+    }
+
+    public function test_not_rendered_for_other_post_on_single_page() {
+        $a = $this->post_with_topics();
+        $b = $this->post_with_topics();
+        $this->enter_main_loop( $a );
+        $GLOBALS['post'] = get_post( $b );
+
+        $this->assertSame( '<p>x</p>', ( new AI4D_Topics_Renderer() )->filter_content( '<p>x</p>' ) );
+    }
+
+    public function test_filter_content_null_does_not_throw() {
+        AI4D_Topics_Log::clear();
+        $this->assertNull( ( new AI4D_Topics_Renderer() )->filter_content( null ) );
+        $this->assertSame( array(), AI4D_Topics_Log::get_all() );
+    }
+
+    public function test_render_error_logged_once_per_window() {
+        AI4D_Topics_Log::clear();
+        $post_id = $this->post_with_topics();
+        $this->enter_main_loop( $post_id );
+        add_filter( 'pre_option_ai4d_topics_settings', function () {
+            throw new Exception( 'boom' );
+        } );
+        $renderer = new AI4D_Topics_Renderer();
+
+        $renderer->filter_content( '<p>x</p>' );
+        $renderer->filter_content( '<p>x</p>' );
+
+        remove_all_filters( 'pre_option_ai4d_topics_settings' );
+        $rows = array_filter( AI4D_Topics_Log::get_all(), function ( $e ) {
+            return $e['type'] === 'render_error';
+        } );
+        $this->assertCount( 1, $rows );
     }
 }

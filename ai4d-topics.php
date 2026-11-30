@@ -53,6 +53,7 @@ function ai4d_topics_bootstrap(): void {
 
     // Render
     add_filter( 'the_content', array( $renderer, 'filter_content' ), 20 );
+    add_action( 'ai4d_topics_taxonomy_refresh', array( $renderer, 'refresh_taxonomy' ), 10, 0 );
 
     // Admin
     if ( is_admin() ) {

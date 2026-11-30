@@ -140,12 +140,10 @@ class AI4D_Topics_Extractor {
             sprintf( 'extracted %d topics (taxonomy %s)', count( $result['topics'] ), $result['taxonomy_version'] ?? 'n/a' )
         );
 
-        // Warm the taxonomy cache so synthesized parent slugs resolve to localized
-        // labels in the metabox without waiting for the first public-page view.
-        // Renderer::load_taxonomy() handles fetch + cache + ETag + stale fallback.
-        // Skip if already cached (the common case after the first extract).
+        // Ask for the taxonomy cache to be warmed in the background so synthesized
+        // parent slugs resolve to localized labels. A save never fetches it.
         if ( ! get_transient( AI4D_Topics_Renderer::TRANSIENT_KEY ) ) {
-            ( new AI4D_Topics_Renderer( $this->api_client ) )->load_taxonomy();
+            AI4D_Topics_Renderer::schedule_taxonomy_refresh();
         }
     }
 

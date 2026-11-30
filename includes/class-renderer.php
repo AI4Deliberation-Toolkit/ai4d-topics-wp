@@ -22,54 +22,91 @@ class AI4D_Topics_Renderer {
         $this->api_client = $api_client ?: new AI4D_Topics_API_Client();
     }
 
+    /**
+     * Read-only: never touches the network. Fresh transient, else the stale
+     * option payload, else an empty list. A missing transient schedules a
+     * background refresh (event ai4d_topics_taxonomy_refresh).
+     */
     public function load_taxonomy(): array {
-        // 1. Fresh cache (transient).
         $cached = get_transient( self::TRANSIENT_KEY );
         if ( is_array( $cached ) && isset( $cached['payload'] ) ) {
             return $cached['payload'];
         }
 
-        // 2. Fetch from backend. Defensive merge so a future client-side refactor
-        // that drops a key doesn't cause PHP notices here.
-        $result = array_merge(
-            array( 'payload' => null, 'etag' => null, 'not_modified' => false, 'error' => 'unknown' ),
-            $this->api_client->get_taxonomy()
-        );
+        self::schedule_taxonomy_refresh();
 
-        if ( $result['not_modified'] === true ) {
-            // 304 means our cached etag is still valid; reuse the stale option.
-            $stale = get_option( self::STALE_OPTION, null );
-            if ( is_array( $stale ) && isset( $stale['payload'] ) ) {
-                set_transient( self::TRANSIENT_KEY, $stale, self::TTL_SECONDS );
-                return $stale['payload'];
-            }
-            // Pathological: the client takes If-None-Match from the stale option, so
-            // this is reached only if the server answered 304 to a request that
-            // carried no matching ETag (or the option vanished in between). Clear
-            // the transient so the next request repopulates both stores via a 200.
-            delete_transient( self::TRANSIENT_KEY );
-            return array( 'topics' => array() );
-        }
-
-        if ( $result['error'] === null && is_array( $result['payload'] ) ) {
-            $entry = array( 'payload' => $result['payload'], 'etag' => $result['etag'] );
-            set_transient( self::TRANSIENT_KEY, $entry, self::TTL_SECONDS );
-            update_option( self::STALE_OPTION, $entry, false );
-            return $result['payload'];
-        }
-
-        // 3. Backend error → stale fallback, and back off: serve the stale entry
-        // from the transient for BACKOFF_SECONDS so an outage costs at most one
-        // slow render per backoff period. With nothing cached, keep retrying so
-        // the first good answer fills the cache.
         $stale = get_option( self::STALE_OPTION, null );
-        if ( is_array( $stale ) && isset( $stale['payload'] ) ) {
-            set_transient( self::TRANSIENT_KEY, $stale, self::BACKOFF_SECONDS );
+        if ( is_array( $stale ) && isset( $stale['payload'] ) && is_array( $stale['payload'] ) ) {
             return $stale['payload'];
         }
-
-        // 4. No cache at all → empty (renderer will fall back to slug-as-label).
         return array( 'topics' => array() );
+    }
+
+    /**
+     * One taxonomy refresh event now, if none is scheduled. Runs inside renders
+     * and saves, so it never throws.
+     */
+    public static function schedule_taxonomy_refresh(): void {
+        try {
+            if ( ! wp_next_scheduled( 'ai4d_topics_taxonomy_refresh' ) ) {
+                wp_schedule_single_event( time(), 'ai4d_topics_taxonomy_refresh' );
+            }
+        } catch ( \Throwable $e ) {
+            // Best effort: the next render or extract tries again.
+        }
+    }
+
+    /**
+     * The cron handler: fetch (ETag / 304 / backoff / stale fallback) and fill
+     * the caches. Returns the payload; the event ignores it. Never throws.
+     */
+    public function refresh_taxonomy(): array {
+        try {
+            // Fetch from backend. Defensive merge so a future client-side refactor
+            // that drops a key doesn't cause PHP notices here.
+            $result = array_merge(
+                array( 'payload' => null, 'etag' => null, 'not_modified' => false, 'error' => 'unknown' ),
+                $this->api_client->get_taxonomy()
+            );
+
+            if ( $result['not_modified'] === true ) {
+                // 304 means our cached etag is still valid; reuse the stale option.
+                $stale = get_option( self::STALE_OPTION, null );
+                if ( is_array( $stale ) && isset( $stale['payload'] ) ) {
+                    set_transient( self::TRANSIENT_KEY, $stale, self::TTL_SECONDS );
+                    return $stale['payload'];
+                }
+                // Pathological: the client takes If-None-Match from the stale option, so
+                // this is reached only if the server answered 304 to a request that
+                // carried no matching ETag (or the option vanished in between). Clear
+                // the transient so the next request repopulates both stores via a 200.
+                delete_transient( self::TRANSIENT_KEY );
+                return array( 'topics' => array() );
+            }
+
+            if ( $result['error'] === null && is_array( $result['payload'] ) ) {
+                $entry = array( 'payload' => $result['payload'], 'etag' => $result['etag'] );
+                set_transient( self::TRANSIENT_KEY, $entry, self::TTL_SECONDS );
+                update_option( self::STALE_OPTION, $entry, false );
+                return $result['payload'];
+            }
+
+            // Backend error → stale fallback, and back off: serve the stale entry
+            // from the transient for BACKOFF_SECONDS so an outage costs at most one
+            // slow render per backoff period. With nothing cached, keep retrying so
+            // the first good answer fills the cache.
+            $stale = get_option( self::STALE_OPTION, null );
+            if ( is_array( $stale ) && isset( $stale['payload'] ) ) {
+                set_transient( self::TRANSIENT_KEY, $stale, self::BACKOFF_SECONDS );
+                return $stale['payload'];
+            }
+
+            // No cache at all → empty (renderer will fall back to slug-as-label).
+            return array( 'topics' => array() );
+        } catch ( \Throwable $e ) {
+            $this->log_render_error( 0, 'taxonomy refresh exception: ' . $e->getMessage() );
+            return array( 'topics' => array() );
+        }
     }
 
     /**
@@ -191,15 +228,44 @@ class AI4D_Topics_Renderer {
         return '<div class="ai4d-topics-block ai4d-topics-parents-only">' . $header_html . implode( ' ', $items ) . '</div>';
     }
 
-    public function filter_content( string $content ): string {
+    /**
+     * True only for the post the page is about, inside its main loop. Excludes
+     * excerpts, widgets, related-post blocks and other plugins' loops.
+     */
+    public function is_main_article( $post ): bool {
+        return is_singular()
+            && in_the_loop()
+            && is_main_query()
+            && $post instanceof WP_Post
+            && get_queried_object_id() === $post->ID;
+    }
+
+    /**
+     * Log a render-path failure, once per message per 10 minutes. Never throws.
+     */
+    public function log_render_error( int $post_id, string $message ): void {
+        try {
+            $key = 'ai4d_topics_render_err_' . md5( $message );
+            if ( get_transient( $key ) ) {
+                return;
+            }
+            set_transient( $key, 1, 600 );
+            if ( class_exists( 'AI4D_Topics_Log' ) ) {
+                AI4D_Topics_Log::append( 'render_error', $post_id, $message );
+            }
+        } catch ( \Throwable $e ) {
+            // Logging must not break the page.
+        }
+    }
+
+    public function filter_content( $content ) {
+        if ( ! is_string( $content ) ) {
+            return $content;
+        }
         $post = null;  // initialise so the catch block's $post->ID ?? 0 is safe even if try throws early
         try {
-            // D5: only render on public single-post views. Archives/loops are out of scope.
-            if ( ! is_singular() ) {
-                return $content;
-            }
             $post = $GLOBALS['post'] ?? null;
-            if ( ! $post instanceof WP_Post ) {
+            if ( ! $this->is_main_article( $post ) ) {
                 return $content;
             }
 
@@ -232,9 +298,7 @@ class AI4D_Topics_Renderer {
 
         } catch ( \Throwable $e ) {
             // Safety invariant: render-path never breaks the page.
-            if ( class_exists( 'AI4D_Topics_Log' ) ) {
-                AI4D_Topics_Log::append( 'render_error', (int) ( $post->ID ?? 0 ), 'renderer exception: ' . $e->getMessage() );
-            }
+            $this->log_render_error( (int) ( $post->ID ?? 0 ), 'renderer exception: ' . $e->getMessage() );
             return $content;
         }
     }

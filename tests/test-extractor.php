@@ -160,11 +160,32 @@ class Test_Extractor extends AI4D_Topics_Test_Case {
         $stored = json_decode( get_post_meta( $post_id, '_ai4d_topics', true ), true );
         $this->assertContains( 'waste-management', array_column( $stored, 'slug' ) );
 
-        $this->go_to( get_permalink( $post_id ) );  // make is_singular() return true
-        $GLOBALS['post'] = get_post( $post_id );
-        setup_postdata( $GLOBALS['post'] );
+        $this->go_to( get_permalink( $post_id ) );
+        $GLOBALS['wp_query']->the_post();
         $html = ( new AI4D_Topics_Renderer() )->filter_content( '<p>Article body.</p>' );
         $this->assertStringContainsString( 'Διαχείριση αποβλήτων', $html );
+    }
+
+    public function test_successful_extract_schedules_refresh_not_fetch() {
+        update_option( 'ai4d_topics_settings', array( 'connection_mode' => 'gateway', 'gateway_url' => 'https://gw.example.com', 'gateway_key' => 'gk-test' ) );
+        $urls = array();
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$urls ) {
+            $urls[] = $url;
+            if ( $url === 'https://gw.example.com/api/v1/tools/topic-toolkit/extract' ) {
+                return array( 'response' => array( 'code' => 200 ), 'headers' => array(), 'body' => $this->envelope( array(
+                    'normalized'       => array( array( 'topic_id' => 'waste-management', 'score' => 3.0, 'parent' => 'environment', 'label' => 'X' ) ),
+                    'taxonomy_version' => 'v',
+                ) ) );
+            }
+            return new WP_Error( 'http_request_failed', 'recorded' );
+        }, 10, 3 );
+        wp_clear_scheduled_hook( 'ai4d_topics_taxonomy_refresh' );
+        $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Άρθρο.' ) );
+
+        ( new AI4D_Topics_Extractor() )->run( $post_id );
+
+        $this->assertSame( array( 'https://gw.example.com/api/v1/tools/topic-toolkit/extract' ), $urls );
+        $this->assertNotFalse( wp_next_scheduled( 'ai4d_topics_taxonomy_refresh' ) );
     }
 
     public function test_gateway_failure_is_stored_with_gateway_code_and_no_key() {
