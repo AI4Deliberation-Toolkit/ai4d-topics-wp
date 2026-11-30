@@ -17,8 +17,12 @@ class AI4D_Topics_Runner_Status {
     const MAX_LISTED    = 20;
     const MAX_ERRORS    = 5;
 
-    /** Log types that are not failures (summaries and notices). */
-    const NON_FAILURE_TYPES = array( 'runner', 'skipped', 'cleared', 'dry_run' );
+    /**
+     * Log types that record a fault. An allow-list: success, skipped, cleared,
+     * dry_run and runner (pass summary) rows are never listed, whatever types
+     * are added later.
+     */
+    const FAILURE_TYPES = array( 'failure', 'warning', 'admin_error', 'bulk_error', 'render_error', 'runner_error' );
 
     const WARNINGS = array(
         'no_query_loop'         => 'No usable Query Loop found in the consultation body',
@@ -224,7 +228,7 @@ class AI4D_Topics_Runner_Status {
     private static function render_errors(): void {
         $rows = array();
         foreach ( AI4D_Topics_Log::get_all() as $e ) {
-            if ( in_array( $e['type'] ?? '', self::NON_FAILURE_TYPES, true ) ) {
+            if ( ! in_array( $e['type'] ?? '', self::FAILURE_TYPES, true ) ) {
                 continue;
             }
             $rows[] = $e;

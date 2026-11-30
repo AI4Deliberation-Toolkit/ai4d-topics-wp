@@ -111,6 +111,8 @@ class Test_Runner_Status extends AI4D_Topics_Test_Case {
             AI4D_Topics_Log::append( 'failure', 0, 'failrow-' . $i );
         }
         AI4D_Topics_Log::append( 'runner', 0, 'summaryrow' );
+        AI4D_Topics_Log::append( 'warning', 0, 'warnrow' );
+        AI4D_Topics_Log::append( 'success', 0, 'successrow' );
 
         $out = $this->render();
 
@@ -118,7 +120,7 @@ class Test_Runner_Status extends AI4D_Topics_Test_Case {
         $this->assertStringContainsString( 'Parent Consultation Title', $out );
         $this->assertStringContainsString( '>parent<', $out );
         $this->assertStringContainsString( 'Loop One', $out );
-        $this->assertStringContainsString( 'Query Loop', $out );
+        $this->assertMatchesRegularExpression( '#<td[^>]*>' . $q1 . '</td>\s*<td[^>]*>Loop One</td>\s*<td[^>]*>Query Loop</td>#', $out );
         $this->assertStringContainsString( 'Bare Consultation', $out );
         $this->assertStringContainsString( 'No usable Query Loop', $out );
         $this->assertMatchesRegularExpression( '#<td[^>]*>' . $parent . '</td>\s*<td[^>]*>Parent Consultation Title</td>\s*<td[^>]*>parent</td>\s*<td[^>]*>2</td>#', $out );
@@ -137,10 +139,13 @@ class Test_Runner_Status extends AI4D_Topics_Test_Case {
         $this->assertStringContainsString( 'sent 7', $out );
 
         // Only the last 5 failure rows; no runner summary rows.
+        // Failure types only (failure, warning, ...): success rows are not listed.
+        $this->assertStringContainsString( 'warnrow', $out );
         $this->assertStringContainsString( 'failrow-6', $out );
-        $this->assertStringContainsString( 'failrow-2', $out );
-        $this->assertStringNotContainsString( 'failrow-1<', $out );
+        $this->assertStringContainsString( 'failrow-3', $out );
+        $this->assertStringNotContainsString( 'failrow-2<', $out );
         $this->assertStringNotContainsString( 'summaryrow', $out );
+        $this->assertStringNotContainsString( 'successrow', $out );
 
         // Controls.
         $this->assertStringContainsString( 'Run now', $out );
