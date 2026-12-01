@@ -660,6 +660,132 @@ class Test_Admin extends AI4D_Topics_Test_Case {
         $this->assertMatchesRegularExpression( '/Κρυμμένο.*\(hidden on the page\)/su', $output );
     }
 
+    private function metabox_fixture( array $settings, array $same_override = array(), $threshold = 0.5 ): array {
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array(
+            'similar_show'             => false,
+            'send_groups'              => true,
+            'similar_same_show'        => true,
+            'similar_same_count'       => 1,
+            'similar_count'            => 1,
+            'similar_exclude_prefixes' => array( 'ΜΕΡΟΣ' ),
+        ), $settings ) );
+        $mk   = function ( $title, $type = 'post', $status = 'publish' ) {
+            return $this->factory->post->create( array( 'post_type' => $type, 'post_status' => $status, 'post_title' => $title, 'post_content' => 'Body text' ) );
+        };
+        $c1   = $mk( 'Cons One' );
+        $c3   = $mk( 'Cons Three' );
+        $grp  = function ( $id, $g ) { update_post_meta( $id, '_ai4d_group', (string) $g ); return $id; };
+        $main = $grp( $mk( 'MAIN' ), $c3 );
+        $nb   = $grp( $mk( 'NEIGHBOUR' ), $c3 );
+        $sib  = $grp( $mk( 'SIB ONE' ), $c3 );
+        $sib2 = $grp( $mk( 'SIB TWO' ), $c3 );
+        $part = $grp( $mk( 'ΜΕΡΟΣ Β' ), $c1 );
+        $a    = $grp( $mk( 'ARTICLE A' ), $c1 );
+        $a2   = $grp( $mk( 'ARTICLE A2' ), $c1 );
+        $drf  = $mk( 'DRAFT ONE', 'post', 'draft' );
+        $u1   = $mk( 'U ONE' );
+        $u2   = $mk( 'U TWO' );
+        $item = function ( $id, $g = null ) { return array( 'id' => $id, 'score' => 0.9, 'group' => $g === null ? null : (string) $g ); };
+        $same = array_merge( array(
+            'fetched_at' => 1700000100,
+            'group'      => (string) $c3,
+            'threshold'  => 0.6,
+            'items'      => array( $item( $nb, $c3 ), $item( $sib, $c3 ), $item( $sib2, $c3 ) ),
+            'neighbours' => array( $nb ),
+        ), $same_override );
+        update_post_meta( $main, '_ai4d_similar', wp_json_encode( array(
+            'fetched_at' => 1700000100,
+            'profile'    => 'p1',
+            'threshold'  => $threshold,
+            'items'      => array( $item( $part, $c1 ), $item( $a, $c1 ), $item( $drf ), $item( $sib, $c1 ), $item( $a2, $c1 ), $item( $u1 ), $item( $u2 ) ),
+            'same'       => $same,
+        ) ) );
+        return array( $main, $c3 );
+    }
+
+    private function metabox_html( int $post_id ): string {
+        ob_start();
+        ( new AI4D_Topics_Admin() )->render_metabox( get_post( $post_id ) );
+        return ob_get_clean();
+    }
+
+    public function test_metabox_two_lists_with_reasons() {
+        list( $main ) = $this->metabox_fixture( array( 'similar_same_show' => true ) );
+        $out = $this->metabox_html( $main );
+        $this->assertStringContainsString( 'Other consultations', $out );
+        $this->assertStringContainsString( 'Same consultation', $out );
+        foreach ( array( '(hidden on the page)', '(next to this article)', '(title prefix excluded)', '(shown under same consultation)', '(another item from this consultation is shown)', '(beyond the item count)' ) as $text ) {
+            $this->assertStringContainsString( $text, $out, $text );
+        }
+        $this->assertStringContainsString( 'Cons One', $out );
+    }
+
+    public function test_metabox_lists_with_show_switch_off() {
+        list( $main ) = $this->metabox_fixture( array( 'similar_show' => false ) );
+        $out = $this->metabox_html( $main );
+        $this->assertStringContainsString( 'Other consultations', $out );
+        $this->assertStringContainsString( 'Same consultation', $out );
+        $this->assertStringContainsString( 'ARTICLE A', $out );
+        $this->assertStringContainsString( 'SIB ONE', $out );
+    }
+
+    public function test_metabox_same_switch_off_note() {
+        list( $main ) = $this->metabox_fixture( array( 'similar_same_show' => false ) );
+        $out = $this->metabox_html( $main );
+        $this->assertStringContainsString( 'Not shown: same-consultation switch is off', $out );
+        $this->assertStringContainsString( 'SIB ONE', $out );
+        $this->assertMatchesRegularExpression( '/<li style="color:#888">SIB ONE/', $out );
+    }
+
+    public function test_metabox_no_threshold_note() {
+        list( $main ) = $this->metabox_fixture( array(), array(), null );
+        $this->assertStringContainsString( 'Not shown: no threshold (Toolkit default has none on the active profile)', $this->metabox_html( $main ) );
+    }
+
+    public function test_metabox_standard_clause_note() {
+        list( $main ) = $this->metabox_fixture( array() );
+        $stored = AI4D_Topics_Suggestions::get( $main );
+        $stored['source_standard_clause'] = true;
+        update_post_meta( $main, '_ai4d_similar', wp_json_encode( $stored ) );
+        $this->assertStringContainsString( 'Not shown: the toolkit treats this article as a standard clause', $this->metabox_html( $main ) );
+    }
+
+    public function test_metabox_group_changed_note() {
+        list( $main ) = $this->metabox_fixture( array() );
+        update_post_meta( $main, '_ai4d_group', 'elsewhere' );
+        $this->assertStringContainsString( esc_html( "Not shown: the article's consultation has changed since the fetch" ), $this->metabox_html( $main ) );
+    }
+
+    public function test_reextract_click_one_similar_request() {
+        register_post_type( 'ogd_deliberation', array( 'public' => true, 'hierarchical' => true ) );
+        register_post_type( 'ogd_article', array( 'public' => true, 'hierarchical' => true ) );
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array(
+            'backend_url'           => 'https://api.example.com',
+            'send_groups'           => true,
+            'similar_same_show'     => true,
+            'background_post_types' => array( 'ogd_article' ),
+        ) ) );
+        AI4D_Topics_Consultations::reset();
+        wp_clear_scheduled_hook( 'ai4d_topics_runner' );
+        $parent  = $this->factory->post->create( array( 'post_type' => 'ogd_deliberation', 'post_status' => 'publish' ) );
+        $post_id = $this->factory->post->create( array( 'post_type' => 'ogd_article', 'post_status' => 'publish', 'post_parent' => $parent, 'post_content' => 'Body' ) );
+        $same    = array( 'fetched_at' => 1700000000, 'group' => (string) $parent, 'threshold' => 0.7, 'items' => array( array( 'id' => 12345, 'score' => 0.8, 'group' => (string) $parent ) ), 'neighbours' => array() );
+        update_post_meta( $post_id, '_ai4d_similar', wp_json_encode( array( 'fetched_at' => 1, 'items' => array(), 'same' => $same ) ) );
+        $_REQUEST = array( 'post_id' => $post_id, '_wpnonce' => wp_create_nonce( AI4D_Topics_Admin::NONCE_RE_EXTRACT ) );
+        $urls = array();
+        $this->stub_http( $urls );
+
+        $this->assertTrue( ( new AI4D_Topics_Admin() )->handle_reextract_action() );
+        $similar = array_values( array_filter( $urls, function ( $u ) { return strpos( $u, '/similar' ) !== false; } ) );
+        unregister_post_type( 'ogd_article' );
+        unregister_post_type( 'ogd_deliberation' );
+
+        $this->assertCount( 1, $similar );
+        $this->assertSame( (string) $parent, (string) get_post_meta( $post_id, '_ai4d_group', true ) );
+        $stored = AI4D_Topics_Suggestions::get( $post_id );
+        $this->assertSame( $same, $stored['same'] );
+    }
+
     public function test_reextract_refreshes_suggestions_with_all_switches_off() {
         $post_id = $this->factory->post->create( array( 'post_status' => 'publish', 'post_content' => 'Body' ) );
         update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), array( 'backend_url' => 'https://api.example.com' ) ) );

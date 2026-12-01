@@ -604,32 +604,61 @@ class AI4D_Topics_Admin {
         if ( $stored === null ) {
             return;
         }
-        $items = is_array( $stored['items'] ?? null ) ? $stored['items'] : array();
         if ( ! empty( $settings['similar_show'] ) && empty( $settings['send_groups'] ) ) {
             echo '<p><em>Not shown on the site while "Send consultation" is off.</em></p>';
         }
-        echo '<p><strong>Similar articles</strong> <small>(fetched '
-            . esc_html( date_i18n( 'Y-m-d H:i', (int) ( $stored['fetched_at'] ?? 0 ) ) )
-            . ', profile ' . esc_html( (string) ( $stored['profile'] ?? '—' ) )
-            . ', threshold ' . esc_html( (string) ( $stored['threshold'] ?? '—' ) ) . ')</small></p>';
-        if ( empty( $items ) ) {
+        // From post meta only; every row evaluated, so a greyed row says why.
+        $sections = AI4D_Topics_Renderer::similar_sections( $post, $settings, true );
+        $fetched  = ', fetched ' . date_i18n( 'Y-m-d H:i', (int) ( $stored['fetched_at'] ?? 0 ) )
+                  . ', profile ' . (string) ( $stored['profile'] ?? '—' );
+        if ( $sections['other'] !== null ) {
+            $this->render_similar_section( 'Other consultations', $sections['other'], $fetched, true );
+        }
+        if ( $sections['same'] !== null ) {
+            $this->render_similar_section( 'Same consultation', $sections['same'], '', false );
+        }
+    }
+
+    /** One suggestions section of the metabox: heading, note, rows (greyed with a reason when not shown). */
+    private function render_similar_section( string $heading, array $section, string $extra, bool $with_consultation ): void {
+        $threshold = $section['threshold'] === null ? '—' : (string) $section['threshold'];
+        echo '<p><strong>' . esc_html( $heading ) . '</strong> <small>('
+            . esc_html( ltrim( $extra, ', ' ) . ( $extra !== '' ? ', ' : '' ) . 'threshold ' . $threshold )
+            . ')</small></p>';
+        $notes = array(
+            'switch_off'      => 'Not shown: same-consultation switch is off',
+            'standard_clause' => 'Not shown: the toolkit treats this article as a standard clause',
+            'no_threshold'    => 'Not shown: no threshold (Toolkit default has none on the active profile)',
+            'group_changed'   => "Not shown: the article's consultation has changed since the fetch",
+        );
+        if ( is_string( $section['note'] ) && isset( $notes[ $section['note'] ] ) ) {
+            echo '<p><em>' . esc_html( $notes[ $section['note'] ] ) . '</em></p>';
+        }
+        $reasons = array(
+            'hidden'           => '(hidden on the page)',
+            'neighbour'        => '(next to this article)',
+            'prefix'           => '(title prefix excluded)',
+            'duplicate'        => '(shown under same consultation)',
+            'per_consultation' => '(another item from this consultation is shown)',
+            'over_count'       => '(beyond the item count)',
+        );
+        if ( empty( $section['rows'] ) ) {
             echo '<p>None.</p>';
             return;
         }
         echo '<ul style="margin-left:1em">';
-        foreach ( $items as $item ) {
-            if ( ! is_array( $item ) || ! isset( $item['id'] ) || ! is_numeric( $item['id'] ) ) {
-                continue;
-            }
-            $other  = get_post( (int) $item['id'] );
-            $title  = $other ? get_the_title( $other ) : '';
-            $label  = $title !== '' ? $title : '#' . (int) $item['id'];
-            $cons   = $this->consultation_label( $item['group'] ?? null );
-            $hidden = AI4D_Topics_Renderer::similar_item_hidden( $other, $post->ID, $group, $settings );
-            echo '<li' . ( $hidden ? ' style="color:#888"' : '' ) . '>' . esc_html( $label )
+        foreach ( $section['rows'] as $row ) {
+            $item  = is_array( $row['item'] ?? null ) ? $row['item'] : array();
+            $other = $row['post'] ?? null;
+            $title = $other instanceof WP_Post ? get_the_title( $other ) : '';
+            $label = $title !== '' ? $title : '#' . ( isset( $item['id'] ) && is_numeric( $item['id'] ) ? (int) $item['id'] : 0 );
+            $cons  = $with_consultation ? $this->consultation_label( $item['group'] ?? null ) : '';
+            $grey  = empty( $row['shown'] );
+            $why   = ( $grey && isset( $row['reason'], $reasons[ $row['reason'] ] ) ) ? $reasons[ $row['reason'] ] : '';
+            echo '<li' . ( $grey ? ' style="color:#888"' : '' ) . '>' . esc_html( $label )
                 . ' <small>(' . esc_html( number_format( (float) ( $item['score'] ?? 0 ), 2 ) ) . ')</small>'
                 . ( $cons !== '' ? '<br><small>' . esc_html( $cons ) . '</small>' : '' )
-                . ( $hidden ? ' <em>(hidden on the page)</em>' : '' )
+                . ( $why !== '' ? ' <em>' . esc_html( $why ) . '</em>' : '' )
                 . '</li>';
         }
         echo '</ul>';
@@ -659,7 +688,7 @@ class AI4D_Topics_Admin {
             $outcome = $this->extractor->run( $post_id, 'manual' );
             if ( $outcome === AI4D_Topics_Extractor::OUTCOME_SENT ) {
                 $suggestions = $this->suggestions();
-                $result      = $suggestions->refresh( $post_id );
+                $result      = $suggestions->refresh( $post_id, false ); // one request: the stored "same" stays
                 $error       = $suggestions->last_error();
                 if ( $result === AI4D_Topics_Suggestions::FAILED ) {
                     AI4D_Topics_Log::append( 'failure', $post_id, 'suggestions fetch failed: '

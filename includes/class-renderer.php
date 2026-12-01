@@ -415,7 +415,9 @@ class AI4D_Topics_Renderer {
      * shown if the block were on"); the page checks those first, the admin
      * metabox calls this whatever they are. With $all false a section stops
      * once its cap is filled; with $all true every row is evaluated and rows
-     * past the cap get 'over_count'. Never throws (both sections null then).
+     * past the cap get 'over_count'. In a section with a note, rows that passed
+     * their filters have reason null but shown false: grey on shown, never on reason.
+     * Never throws (both sections null then).
      *
      * @return array{two: bool, same: ?array, other: ?array}
      */
