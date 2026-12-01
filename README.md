@@ -137,6 +137,12 @@ Next to Send consultation, Send titles and Background post types the page shows 
 
 **The block** appears under the article text only when Show similar articles is on, the toolkit has set a default threshold (until it has, nothing shows), and at least one suggested article is still published, of a processed type, not skipped and not in the same consultation. Each item links to the article and names its consultation. Pages never call the toolkit; they read what the runner stored.
 
+### Same consultation
+
+New in 0.3.0, off after an upgrade. With **Include articles from the same consultation** on, the block has two sections: articles from the same consultation first, then articles from other consultations. Each section has its own item count (empty = 2 / 3), heading and minimum percentile. A section with no items is hidden; if both are empty there is no block.
+
+The background runner makes two requests per article (about twice the requests of a full refresh), never on page load or save. The articles directly before and after the current one in the consultation's listing are skipped. The "Never suggest from other consultations: titles starting with" field (e.g. `ΜΕΡΟΣ`, `ΚΕΦΑΛΑΙΟ`) applies to the other-consultations section only, which shows at most one item per consultation. The Re-extract click in the metabox fetches only the other-consultations part; the next background pass fetches the same-consultation part.
+
 ### Switching on (in this order, at a quiet time)
 
 1. **Skip titles, background types, consultations:** set Skip titles (the pilot: `Γενικές Παρατηρήσεις`, `Γενικά σχόλια`), tick `ogd_article` under Background post types, and switch on Send consultation. Save. Watch the status view: every eligible article goes through in the background (the pilot has about 200 articles as of December 2026; at about 7 extracts per gateway pass the backfill takes about 30 passes, and each pass needs a page visit to start WP-Cron, so on a low-traffic site use "Run now" on the status view). The consultations table should show plausible member counts and no ambiguous articles. Review the suggestions in a few metaboxes.
