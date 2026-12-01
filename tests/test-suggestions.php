@@ -318,6 +318,7 @@ class Test_Suggestions extends AI4D_Topics_Test_Case {
             self::item( 23, null ),
             self::item( 24, 12, 0.85 ),
         ) );
+        $this->client->answers[1]['data']['threshold'] = 0.7; // differs from request 1's 0.8
         $this->assertSame( 'stored', $this->suggestions->refresh( $id ) );
         $this->assertCount( 2, $this->client->calls );
         $this->assertSame( array( 'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null, 'min_percentile' => '99.9' ), $this->client->calls[0][1] );
@@ -328,7 +329,8 @@ class Test_Suggestions extends AI4D_Topics_Test_Case {
         $this->assertSame( array( self::item( 3, '40' ) ), $s['items'] );
         $this->assertSame( array( 'fetched_at', 'group', 'threshold', 'items', 'neighbours' ), array_keys( $s['same'] ) );
         $this->assertSame( '12', $s['same']['group'] );
-        $this->assertSame( 0.8, $s['same']['threshold'] );
+        $this->assertSame( 0.7, $s['same']['threshold'] );
+        $this->assertSame( 0.8, $s['threshold'] );
         $this->assertSame( array( self::item( 21, '12', 0.95 ), self::item( 24, '12', 0.85 ) ), $s['same']['items'] );
         $this->assertSame( array(), $s['same']['neighbours'] );
         $this->assertEqualsWithDelta( time(), $s['same']['fetched_at'], 5 );

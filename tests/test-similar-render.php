@@ -199,8 +199,10 @@ class Test_Similar_Render extends AI4D_Topics_Test_Case {
             . '<h3 class="ai4d-topics-header">Σχετικά άρθρα από άλλες διαβουλεύσεις' . $disclosure
             . '<ul class="ai4d-similar-list">' . $this->li( $a, $c1 ) . '</ul></section>'
             . '</div>';
+        $this->requested = array();
         $html = $this->render_similar( $main );
         $this->assertSame( $expected, $html );
+        $this->assertSame( array(), $this->requested );
         $this->assertStringNotContainsString( 'ai4d-similar-consultation', $this->section( $html, 'same' ) );
     }
 
