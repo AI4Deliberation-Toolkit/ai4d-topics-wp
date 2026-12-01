@@ -149,6 +149,24 @@ class Test_Consultations extends AI4D_Topics_Test_Case {
         remove_action( 'pre_get_posts', $cb );
     }
 
+    public function test_neighbours_two_post_types_same_parent() {
+        list( $parent, $mk ) = $this->opengov_fixture();
+        register_post_type( 'ogd_other', array( 'public' => true, 'hierarchical' => true ) );
+        $mk2 = function ( int $order ) use ( $parent ) {
+            return $this->factory->post->create( array( 'post_type' => 'ogd_other', 'post_parent' => $parent, 'menu_order' => $order ) );
+        };
+        $a1 = $mk( 1 );
+        $a2 = $mk( 2 );
+        $b1 = $mk2( 1 );
+        $b2 = $mk2( 2 );
+        $g  = (string) $parent;
+        $this->assertSame( array( $b2 ), AI4D_Topics_Consultations::neighbours( get_post( $b1 ), $g ) );
+        $this->assertSame( array( $a2 ), AI4D_Topics_Consultations::neighbours( get_post( $a1 ), $g ) );
+        $this->assertSame( array( $b1 ), AI4D_Topics_Consultations::neighbours( get_post( $b2 ), $g ) );
+        $this->assertSame( array( $a1 ), AI4D_Topics_Consultations::neighbours( get_post( $a2 ), $g ) );
+        unregister_post_type( 'ogd_other' );
+    }
+
     public function test_neighbours_wrong_group() {
         list( $parent, $mk ) = $this->opengov_fixture();
         $a = $mk( 1 );

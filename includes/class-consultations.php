@@ -10,7 +10,7 @@ class AI4D_Topics_Consultations {
     /** @var ?array */
     private static $memo = null;
 
-    /** @var array<int, int[]> Published children per parent, in listing order. */
+    /** @var array<string, int[]> Published children per post type and parent, in listing order. */
     private static $children_memo = array();
 
     /** How many synced patterns may be nested when looking for Query Loops. */
@@ -31,7 +31,8 @@ class AI4D_Topics_Consultations {
         try {
             $parent = (int) $post->post_parent;
             if ( $parent > 0 && (string) $parent === $group ) {
-                if ( ! isset( self::$children_memo[ $parent ] ) ) {
+                $key = $post->post_type . ':' . $parent;
+                if ( ! isset( self::$children_memo[ $key ] ) ) {
                     $ids = get_posts( array(
                         'post_type'        => $post->post_type,
                         'post_parent'      => $parent,
@@ -42,9 +43,9 @@ class AI4D_Topics_Consultations {
                         'suppress_filters' => true,
                         'no_found_rows'    => true,
                     ) );
-                    self::$children_memo[ $parent ] = array_map( 'intval', $ids );
+                    self::$children_memo[ $key ] = array_map( 'intval', $ids );
                 }
-                $list = self::$children_memo[ $parent ];
+                $list = self::$children_memo[ $key ];
             } else {
                 $m    = self::members();
                 $list = $m['consultations'][ (int) $group ]['members'] ?? array();
@@ -63,6 +64,7 @@ class AI4D_Topics_Consultations {
             }
             return $out;
         } catch ( \Throwable $e ) {
+            error_log( 'ai4d-topics: neighbours lookup failed: ' . $e->getMessage() );
             return array();
         }
     }
