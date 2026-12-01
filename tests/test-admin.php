@@ -734,7 +734,8 @@ class Test_Admin extends AI4D_Topics_Test_Case {
         $out = $this->metabox_html( $main );
         $this->assertStringContainsString( 'Not shown: same-consultation switch is off', $out );
         $this->assertStringContainsString( 'SIB ONE', $out );
-        $this->assertMatchesRegularExpression( '/<li style="color:#888">SIB ONE/', $out );
+        // The same-list row: no reason (passed its filters) but greyed, since the section is not shown.
+        $this->assertStringContainsString( '<li style="color:#888">SIB ONE <small>(0.90)</small></li>', $out );
     }
 
     public function test_metabox_no_threshold_note() {
