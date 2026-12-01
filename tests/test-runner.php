@@ -1381,6 +1381,117 @@ class Test_Runner extends AI4D_Topics_Test_Case {
         $this->assertEqualsWithDelta( time(), (int) get_option( 'ai4d_topics_similar_refresh_at' ), 5 );
     }
 
+    public function test_same_keys_mark_refresh() {
+        $key = 'ai4d_topics_similar_refresh_at';
+        delete_option( $key );
+        $this->set( array( 'similar_same_show' => true ) );
+        $this->assertEqualsWithDelta( time(), (int) get_option( $key ), 5 );
+
+        delete_option( $key );
+        $this->set( array( 'similar_same_min_percentile' => '95' ) );
+        $this->assertEqualsWithDelta( time(), (int) get_option( $key ), 5 );
+
+        foreach ( array( 'similar_same_count' => '3', 'similar_same_header_text' => 'Other header', 'similar_exclude_prefixes' => array( 'Foo' ) ) as $k => $v ) {
+            delete_option( $key );
+            $this->set( array( $k => $v ) );
+            $this->assertFalse( get_option( $key ), $k );
+        }
+    }
+
+    /** One article sent, no suggestion yet. */
+    private function one_suggestion_due( bool $same ): int {
+        $this->set( array( 'similar_same_show' => $same ) );
+        $a = $this->article();
+        $this->mark_sent( $a );
+        return $a;
+    }
+
+    public function test_similar_budget_same_off_fits() {
+        $a = $this->one_suggestion_due( false );
+        $r = $this->pass( $this->now - 26 );
+        $this->assertSame( array( $a ), $this->similars() );
+        $this->assertSame( 'done', $r['status'] );
+    }
+
+    public function test_similar_budget_same_on_late() {
+        $this->one_suggestion_due( true );
+        $r = $this->pass( $this->now - 26 );
+        $this->assertSame( array(), $this->similars() );
+        $this->assertSame( 'late', $r['status'] );
+        $this->assertSame( 1, $r['remaining'] );
+    }
+
+    private function two_suggestions_clock_moves( bool $same ): array {
+        $this->set( array( 'similar_same_show' => $same ) );
+        $a = $this->article( 'Body A.' );
+        $b = $this->article( 'Body B.' );
+        $this->mark_sent( $a );
+        $this->mark_sent( $b );
+        $moves = 0;
+        $this->similar_answer = function () use ( &$moves ) {
+            if ( $moves < 2 ) {
+                $this->now += 26;
+                $moves++;
+            }
+            return $this->similar_ok();
+        };
+        return $this->pass();
+    }
+
+    public function test_similar_budget_per_article_same_off() {
+        $this->two_suggestions_clock_moves( false );
+        $this->assertCount( 2, $this->similars() );
+    }
+
+    public function test_similar_budget_per_article_same_on() {
+        $r = $this->two_suggestions_clock_moves( true );
+        $this->assertCount( 1, $this->similars() );
+        $this->assertSame( 'more', $r['status'] );
+        $this->assertSame( 1, $r['remaining'] );
+    }
+
+    public function test_status_change_marks_refresh_when_same_on() {
+        $key = 'ai4d_topics_similar_refresh_at';
+        $this->set( array( 'similar_same_show' => true ) );
+        $a    = $this->article();
+        $post = get_post( $a );
+        $urls = array();
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$urls ) {
+            $urls[] = $url;
+            return new WP_Error( 'http_request_failed', 'recorded' );
+        }, 1, 3 );
+        $runner = $this->runner();
+
+        $cases = array(
+            array( 'draft', 'publish', true ),
+            array( 'publish', 'draft', true ),
+            array( 'publish', 'publish', false ),
+        );
+        foreach ( $cases as $c ) {
+            delete_option( $key );
+            $runner->on_transition_post_status( $c[0], $c[1], $post );
+            if ( $c[2] ) {
+                $this->assertEqualsWithDelta( time(), (int) get_option( $key ), 5, "$c[1]>$c[0]" );
+            } else {
+                $this->assertFalse( get_option( $key ), "$c[1]>$c[0]" );
+            }
+        }
+
+        $this->set( array( 'similar_same_show' => false ) );
+        delete_option( $key );
+        $runner->on_transition_post_status( 'draft', 'publish', $post );
+        $this->assertFalse( get_option( $key ) );
+
+        $this->set( array( 'similar_same_show' => true ) );
+        delete_option( $key );
+        $other = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+        delete_option( $key );
+        $runner->on_transition_post_status( 'draft', 'publish', get_post( $other ) );
+        $this->assertFalse( get_option( $key ) );
+
+        $this->assertSame( array(), $urls );
+    }
+
     // -------------------------------------------------------------- read-only
 
     public function test_pass_writes_no_posts() {

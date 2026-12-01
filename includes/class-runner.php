@@ -48,7 +48,7 @@ class AI4D_Topics_Runner {
     const PAUSE_STEPS = array( 900, 3600, 21600 );
 
     // Changes to these settings make every article's suggestions due (spec 6.6).
-    const SIMILAR_KEYS = array( 'similar_show', 'similar_min_percentile', 'connection_mode', 'backend_url', 'toolkit_key', 'gateway_url', 'gateway_key' );
+    const SIMILAR_KEYS = array( 'similar_show', 'similar_min_percentile', 'similar_same_show', 'similar_same_min_percentile', 'connection_mode', 'backend_url', 'toolkit_key', 'gateway_url', 'gateway_key' );
 
     /** True while a pass runs in this request; reset in run_pass()'s finally. */
     private static $in_pass = false;
@@ -93,7 +93,8 @@ class AI4D_Topics_Runner {
     }
 
     public function on_transition_post_status( $new_status, $old_status, $post ): void {
-        $this->trigger( $post );
+        $publish_change = $new_status !== $old_status && ( $new_status === 'publish' || $old_status === 'publish' );
+        $this->trigger( $post, $publish_change );
     }
 
     public function on_post_id( $post_id ): void {
@@ -112,7 +113,7 @@ class AI4D_Topics_Runner {
     }
 
     /** Schedule a pass for a change to a processed post. Never throws. */
-    private function trigger( $post ): void {
+    private function trigger( $post, bool $publish_change = false ): void {
         try {
             if ( ! ( $post instanceof WP_Post ) ) {
                 $post = is_numeric( $post ) ? get_post( (int) $post ) : null;
@@ -129,6 +130,10 @@ class AI4D_Topics_Runner {
             }
             if ( ! AI4D_Topics_Settings::runner_active( $settings ) ) {
                 return;
+            }
+            if ( $publish_change && ! empty( $settings['similar_same_show'] ) ) {
+                // Option write only: no HTTP, no consultation lookup on the save path.
+                AI4D_Topics_Suggestions::mark_all_for_refresh();
             }
             self::schedule( 0 );
         } catch ( \Throwable $e ) {
@@ -593,8 +598,9 @@ class AI4D_Topics_Runner {
 
         // Decision 18: late when the first due call can't start within the time limit.
         $extract_timeout = $this->extract_timeout();
+        $settings        = AI4D_Topics_Settings::get_all();
         $forced          = false;
-        if ( ! $this->fits( $start, $due ? $extract_timeout : AI4D_Topics_API_Client::TIMEOUT_SIMILAR ) ) {
+        if ( ! $this->fits( $start, $due ? $extract_timeout : $this->similar_timeout( $settings ) ) ) {
             $state['late_streak']++;
             if ( $state['late_streak'] < self::LATE_FORCE_AT ) {
                 $result['status']    = self::LATE;
@@ -692,7 +698,7 @@ class AI4D_Topics_Runner {
                 if ( ! AI4D_Topics_Suggestions::is_due( $id ) ) {
                     continue;
                 }
-                if ( $forced ? $calls >= 1 : ! $this->fits( $start, AI4D_Topics_API_Client::TIMEOUT_SIMILAR ) ) {
+                if ( $forced ? $calls >= 1 : ! $this->fits( $start, $this->similar_timeout( $settings ) ) ) {
                     $similar_left = $this->count_similar_due( $scan['order'] );
                     break;
                 }
@@ -874,6 +880,11 @@ class AI4D_Topics_Runner {
 
     private function now(): float {
         return (float) call_user_func( $this->clock );
+    }
+
+    /** Time to reserve for one article's suggestion refresh: two requests with the same-consultation switch on. */
+    private function similar_timeout( array $settings ): int {
+        return AI4D_Topics_API_Client::TIMEOUT_SIMILAR * ( ! empty( $settings['similar_same_show'] ) ? 2 : 1 );
     }
 
     /** The 45 s rule: elapsed since the request began + the call's timeout. */
