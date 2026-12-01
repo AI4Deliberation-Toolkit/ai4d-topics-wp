@@ -710,10 +710,11 @@ class Test_Admin extends AI4D_Topics_Test_Case {
     }
 
     public function test_metabox_two_lists_with_reasons() {
-        list( $main ) = $this->metabox_fixture( array( 'similar_same_show' => true ) );
+        list( $main ) = $this->metabox_fixture( array( 'similar_same_show' => true ), array( 'fetched_at' => 1700200000 ) );
         $out = $this->metabox_html( $main );
         $this->assertStringContainsString( 'Other consultations', $out );
         $this->assertStringContainsString( 'Same consultation', $out );
+        $this->assertStringContainsString( 'Same consultation</strong> <small>(fetched ' . date_i18n( 'Y-m-d H:i', 1700200000 ) . ', threshold 0.6)', $out );
         foreach ( array( '(hidden on the page)', '(next to this article)', '(title prefix excluded)', '(shown under same consultation)', '(another item from this consultation is shown)', '(beyond the item count)' ) as $text ) {
             $this->assertStringContainsString( $text, $out, $text );
         }

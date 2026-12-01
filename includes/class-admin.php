@@ -615,7 +615,9 @@ class AI4D_Topics_Admin {
             $this->render_similar_section( 'Other consultations', $sections['other'], $fetched, true );
         }
         if ( $sections['same'] !== null ) {
-            $this->render_similar_section( 'Same consultation', $sections['same'], '', false );
+            // Its own fetch time: after a Re-extract click it is older than the other list's.
+            $same_fetched = ', fetched ' . date_i18n( 'Y-m-d H:i', (int) ( $stored['same']['fetched_at'] ?? 0 ) );
+            $this->render_similar_section( 'Same consultation', $sections['same'], $same_fetched, false );
         }
     }
 
