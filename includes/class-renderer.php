@@ -381,7 +381,7 @@ class AI4D_Topics_Renderer {
                 return '';
             }
 
-            $limit   = max( 1, (int) $settings['similar_count'] );
+            $limit   = AI4D_Topics_Settings::similar_limit( $settings, 'other' );
             $current = (string) get_post_meta( $post->ID, '_ai4d_group', true );
             $items   = array();
 

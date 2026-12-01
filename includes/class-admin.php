@@ -228,21 +228,51 @@ class AI4D_Topics_Admin {
                             <td>
                                 <input type="checkbox" name="ai4d_topics_settings[similar_show]" id="similar_show" value="1"
                                     <?php checked( $settings['similar_show'] ); ?> />
-                                <span class="description">Show a block of similar articles from other consultations under each article.</span>
+                                <span class="description">Show a block of similar articles under each article.</span>
                             </td>
                         </tr>
                         <tr>
-                            <th><label for="similar_count">Items shown</label></th>
-                            <td><input type="number" min="1" max="5" name="ai4d_topics_settings[similar_count]" id="similar_count"
+                            <th><label for="similar_same_show">Include articles from the same consultation</label></th>
+                            <td>
+                                <input type="checkbox" name="ai4d_topics_settings[similar_same_show]" id="similar_same_show" value="1"
+                                    <?php checked( $settings['similar_same_show'] ); ?> />
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_same_count">Items from the same consultation</label></th>
+                            <td><input type="number" min="1" max="5" name="ai4d_topics_settings[similar_same_count]" id="similar_same_count" placeholder="2"
+                                       value="<?php echo esc_attr( $settings['similar_same_count'] ); ?>" /></td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_same_header_text">Same-consultation heading</label></th>
+                            <td><input name="ai4d_topics_settings[similar_same_header_text]" id="similar_same_header_text" class="regular-text"
+                                       value="<?php echo esc_attr( $settings['similar_same_header_text'] ); ?>" /></td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_same_min_percentile">Minimum percentile (same consultation)</label></th>
+                            <td>
+                                <select name="ai4d_topics_settings[similar_same_min_percentile]" id="similar_same_min_percentile">
+                                    <option value="" <?php selected( (string) $settings['similar_same_min_percentile'], '' ); ?>>Toolkit default</option>
+                                    <?php foreach ( AI4D_Topics_Settings::SIMILAR_PERCENTILES as $percentile ): ?>
+                                        <option value="<?php echo esc_attr( $percentile ); ?>"
+                                            <?php selected( (string) $settings['similar_same_min_percentile'], $percentile ); ?>><?php echo esc_html( $percentile ); ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <p class="description">For tuning only: how similar an article must be to be suggested.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_count">Items from other consultations</label></th>
+                            <td><input type="number" min="1" max="5" name="ai4d_topics_settings[similar_count]" id="similar_count" placeholder="3"
                                        value="<?php echo esc_attr( $settings['similar_count'] ); ?>" /></td>
                         </tr>
                         <tr>
-                            <th><label for="similar_header_text">Block heading</label></th>
+                            <th><label for="similar_header_text">Other-consultations heading</label></th>
                             <td><input name="ai4d_topics_settings[similar_header_text]" id="similar_header_text" class="regular-text"
                                        value="<?php echo esc_attr( $settings['similar_header_text'] ); ?>" /></td>
                         </tr>
                         <tr>
-                            <th><label for="similar_min_percentile">Minimum percentile</label></th>
+                            <th><label for="similar_min_percentile">Minimum percentile (other consultations)</label></th>
                             <td>
                                 <select name="ai4d_topics_settings[similar_min_percentile]" id="similar_min_percentile">
                                     <option value="" <?php selected( (string) $settings['similar_min_percentile'], '' ); ?>>Toolkit default</option>
@@ -252,6 +282,13 @@ class AI4D_Topics_Admin {
                                     <?php endforeach; ?>
                                 </select>
                                 <p class="description">For tuning only: how similar an article must be to be suggested.</p>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><label for="similar_exclude_prefixes">Never suggest from other consultations: titles starting with</label></th>
+                            <td>
+                                <textarea name="ai4d_topics_settings[similar_exclude_prefixes]" id="similar_exclude_prefixes" rows="3" class="large-text"><?php echo esc_textarea( implode( "\n", (array) $settings['similar_exclude_prefixes'] ) ); ?></textarea>
+                                <p class="description">One per line, e.g. ΜΕΡΟΣ. Case and accents are ignored. Applies to other consultations only.</p>
                             </td>
                         </tr>
                     </table>

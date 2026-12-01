@@ -120,9 +120,14 @@ Settings → AI4D Topics, section "Consultations and similar articles":
 | Consultation tag | `deliberation` | Tag slug marking posts that are consultations; the Query Loop in such a post defines its articles. Key `consultation_tag` |
 | Skip titles | (none) | One title per line. Articles with these titles are never sent and never suggested; case, Greek accents and spacing are ignored. Key `skip_titles` |
 | Show similar articles | off | Show the "similar articles" block under each article; it shows only while Send consultation is on. Key `similar_show` |
-| Items shown | 3 | 1-5. Key `similar_count` |
-| Block heading | `Σχετικά άρθρα από άλλες διαβουλεύσεις` | Plain text; followed by the AI-disclosure label. Key `similar_header_text` |
-| Minimum percentile | Toolkit default | `90`, `95`, `99` or `99.9`, forwarded as `min_percentile`. For tuning only. Key `similar_min_percentile` |
+| Include articles from the same consultation | off | Also suggest articles from the article's own consultation. Key `similar_same_show` |
+| Items from the same consultation | empty (2) | 1-5; empty means 2. Key `similar_same_count` |
+| Same-consultation heading | `Σχετικά άρθρα από την ίδια διαβούλευση` | Plain text. Key `similar_same_header_text` |
+| Minimum percentile (same consultation) | Toolkit default | `90`, `95`, `99` or `99.9`. For tuning only. Key `similar_same_min_percentile` |
+| Items from other consultations | empty (3) | 1-5; empty means 3. Key `similar_count` |
+| Other-consultations heading | `Σχετικά άρθρα από άλλες διαβουλεύσεις` | Plain text; followed by the AI-disclosure label. Key `similar_header_text` |
+| Minimum percentile (other consultations) | Toolkit default | `90`, `95`, `99` or `99.9`, forwarded as `min_percentile`. For tuning only. Key `similar_min_percentile` |
+| Never suggest from other consultations: titles starting with | none | One per line, e.g. `ΜΕΡΟΣ`. Case and accents are ignored; the prefix must end at a space or punctuation. Applies to other consultations only. Key `similar_exclude_prefixes` |
 
 Next to Send consultation, Send titles and Background post types the page shows how many articles are eligible; changing one of them re-sends those articles in the background. After saving, a notice says how many articles are now out of date.
 

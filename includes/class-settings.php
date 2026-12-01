@@ -55,9 +55,15 @@ class AI4D_Topics_Settings {
             'consultation_tag'    => 'deliberation',
             'skip_titles'         => array(),
             'similar_show'        => false,
-            'similar_count'       => 3,
+            'similar_count'       => '',
             'similar_header_text' => 'Σχετικά άρθρα από άλλες διαβουλεύσεις',
             'similar_min_percentile' => '',
+            // 0.3.0: same-consultation section and the title-prefix exclusion.
+            'similar_same_show'   => false,
+            'similar_same_count'  => '',
+            'similar_same_header_text' => 'Σχετικά άρθρα από την ίδια διαβούλευση',
+            'similar_same_min_percentile' => '',
+            'similar_exclude_prefixes' => array(),
         );
     }
 
@@ -223,7 +229,7 @@ class AI4D_Topics_Settings {
         }
 
         // send_groups, send_titles, similar_show: bool
-        foreach ( array( 'send_groups', 'send_titles', 'similar_show' ) as $flag ) {
+        foreach ( array( 'send_groups', 'send_titles', 'similar_show', 'similar_same_show' ) as $flag ) {
             $merged[ $flag ] = (bool) $merged[ $flag ];
         }
 
@@ -251,37 +257,26 @@ class AI4D_Topics_Settings {
             $merged['consultation_tag'] = $defaults['consultation_tag'];
         }
 
-        // skip_titles: textarea string (one per line) or array; trimmed, empties dropped, deduped
-        $titles = $merged['skip_titles'];
-        if ( is_string( $titles ) ) {
-            $titles = preg_split( '/\R/u', $titles );
-            if ( ! is_array( $titles ) ) {
-                $titles = array();
-            }
-        }
-        if ( ! is_array( $titles ) ) {
-            $titles = array();
-        }
-        $clean = array();
-        foreach ( $titles as $title ) {
-            $title = is_scalar( $title ) ? trim( sanitize_text_field( (string) $title ) ) : '';
-            if ( $title !== '' ) {
-                $clean[] = $title;
-            }
-        }
-        $merged['skip_titles'] = array_values( array_unique( $clean ) );
+        // skip_titles, similar_exclude_prefixes: one per line
+        $merged['skip_titles']              = self::sanitize_lines( $merged['skip_titles'] );
+        $merged['similar_exclude_prefixes'] = self::sanitize_lines( $merged['similar_exclude_prefixes'] );
 
-        // similar_count: clamp to 1..5
-        $merged['similar_count'] = max( 1, min( 5, (int) $merged['similar_count'] ) );
+        // similar_count, similar_same_count: '' (use the default) or 1..5
+        $merged['similar_count']      = self::sanitize_count( $merged['similar_count'] );
+        $merged['similar_same_count'] = self::sanitize_count( $merged['similar_same_count'] );
 
-        // similar_header_text: plain text. Consumers MUST esc_html() on output.
-        $merged['similar_header_text'] = is_scalar( $merged['similar_header_text'] )
-            ? sanitize_text_field( (string) $merged['similar_header_text'] )
-            : '';
+        // similar_header_text, similar_same_header_text: plain text. Consumers MUST esc_html() on output.
+        foreach ( array( 'similar_header_text', 'similar_same_header_text' ) as $field ) {
+            $merged[ $field ] = is_scalar( $merged[ $field ] )
+                ? sanitize_text_field( (string) $merged[ $field ] )
+                : '';
+        }
 
-        // similar_min_percentile: '' or one of SIMILAR_PERCENTILES
-        $pct = is_scalar( $merged['similar_min_percentile'] ) ? trim( (string) $merged['similar_min_percentile'] ) : '';
-        $merged['similar_min_percentile'] = in_array( $pct, self::SIMILAR_PERCENTILES, true ) ? $pct : '';
+        // similar_min_percentile, similar_same_min_percentile: '' or one of SIMILAR_PERCENTILES
+        foreach ( array( 'similar_min_percentile', 'similar_same_min_percentile' ) as $field ) {
+            $pct = is_scalar( $merged[ $field ] ) ? trim( (string) $merged[ $field ] ) : '';
+            $merged[ $field ] = in_array( $pct, self::SIMILAR_PERCENTILES, true ) ? $pct : '';
+        }
 
         // Restrict to declared schema — drops any unknown keys from $input,
         // including the posted-only *_key_clear boxes.
@@ -355,6 +350,78 @@ class AI4D_Topics_Settings {
             }
         }
         return false;
+    }
+
+    /**
+     * Items shown in one similar-articles section: the configured 1..5, or the
+     * default (3 other, 2 same) when empty, missing or not a number.
+     */
+    public static function similar_limit( array $settings, string $section ): int {
+        $key     = $section === 'same' ? 'similar_same_count' : 'similar_count';
+        $default = $section === 'same' ? 2 : 3;
+        $value   = self::sanitize_count( $settings[ $key ] ?? '' );
+        return $value === '' ? $default : $value;
+    }
+
+    /**
+     * True when the title starts with a similar_exclude_prefixes entry, as a
+     * whole word (what follows is the end, whitespace or punctuation).
+     */
+    public static function has_excluded_prefix( string $title, ?array $settings = null ): bool {
+        $s        = $settings ?? self::get_all();
+        $prefixes = $s['similar_exclude_prefixes'] ?? array();
+        $norm     = self::normalise_title( $title );
+        if ( $norm === '' || ! is_array( $prefixes ) ) {
+            return false;
+        }
+        foreach ( $prefixes as $prefix ) {
+            if ( ! is_string( $prefix ) ) {
+                continue;
+            }
+            $p = self::normalise_title( $prefix );
+            if ( $p === '' || strpos( $norm, $p ) !== 0 ) {
+                continue;
+            }
+            $rest = substr( $norm, strlen( $p ) );
+            if ( $rest === '' || preg_match( '/^[\s\p{P}]/u', $rest ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Textarea string (one per line) or array: trimmed, empties dropped, deduped.
+     */
+    private static function sanitize_lines( $value ): array {
+        if ( is_string( $value ) ) {
+            $value = preg_split( '/\R/u', $value );
+        }
+        if ( ! is_array( $value ) ) {
+            return array();
+        }
+        $clean = array();
+        foreach ( $value as $line ) {
+            $line = is_scalar( $line ) ? trim( sanitize_text_field( (string) $line ) ) : '';
+            if ( $line !== '' ) {
+                $clean[] = $line;
+            }
+        }
+        return array_values( array_unique( $clean ) );
+    }
+
+    /**
+     * '' (not set) or an int clamped to 1..5. Anything not numeric is ''.
+     */
+    private static function sanitize_count( $value ) {
+        if ( ! is_scalar( $value ) ) {
+            return '';
+        }
+        $v = trim( (string) $value );
+        if ( $v === '' || ! is_numeric( $v ) ) {
+            return '';
+        }
+        return max( 1, min( 5, (int) $v ) );
     }
 
     /**

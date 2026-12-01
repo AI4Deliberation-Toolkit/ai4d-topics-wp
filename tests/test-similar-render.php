@@ -213,6 +213,17 @@ class Test_Similar_Render extends AI4D_Topics_Test_Case {
         $this->assertSame( 3, substr_count( $this->render_similar( $main ), '<li' ) );
     }
 
+    public function test_count_empty_means_three() {
+        $this->settings( array( 'similar_count' => '' ) );
+        $main  = $this->article();
+        $items = array();
+        for ( $i = 0; $i < 4; $i++ ) {
+            $items[] = $this->item( $this->article() );
+        }
+        $this->store( $main, $items );
+        $this->assertSame( 3, substr_count( $this->render_similar( $main ), '<li' ) );
+    }
+
     // ----- markup -----
 
     public function test_item_markup() {

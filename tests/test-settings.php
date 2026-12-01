@@ -205,9 +205,14 @@ class Test_Settings extends WP_UnitTestCase {
         $this->assertSame( 'deliberation', $d['consultation_tag'] );
         $this->assertSame( array(), $d['skip_titles'] );
         $this->assertSame( false, $d['similar_show'] );
-        $this->assertSame( 3, $d['similar_count'] );
+        $this->assertSame( '', $d['similar_count'] );
         $this->assertSame( 'Σχετικά άρθρα από άλλες διαβουλεύσεις', $d['similar_header_text'] );
         $this->assertSame( '', $d['similar_min_percentile'] );
+        $this->assertSame( false, $d['similar_same_show'] );
+        $this->assertSame( '', $d['similar_same_count'] );
+        $this->assertSame( 'Σχετικά άρθρα από την ίδια διαβούλευση', $d['similar_same_header_text'] );
+        $this->assertSame( '', $d['similar_same_min_percentile'] );
+        $this->assertSame( array(), $d['similar_exclude_prefixes'] );
     }
 
     public function test_background_post_types_keeps_registered_only_and_drops_inline_type() {
@@ -256,10 +261,62 @@ class Test_Settings extends WP_UnitTestCase {
         $this->assertSame( array( 'A', 'B' ), $s['skip_titles'] );
     }
 
-    public function test_similar_count_clamped() {
-        $this->assertSame( 1, AI4D_Topics_Settings::sanitize( array( 'similar_count' => 0 ) )['similar_count'] );
-        $this->assertSame( 5, AI4D_Topics_Settings::sanitize( array( 'similar_count' => 9 ) )['similar_count'] );
-        $this->assertSame( 1, AI4D_Topics_Settings::sanitize( array( 'similar_count' => 'x' ) )['similar_count'] );
+    public function test_count_sanitize() {
+        foreach ( array( 'similar_count', 'similar_same_count' ) as $key ) {
+            $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( $key => '' ) )[ $key ], $key );
+            $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( $key => ' ' ) )[ $key ], $key );
+            $this->assertSame( 1, AI4D_Topics_Settings::sanitize( array( $key => '0' ) )[ $key ], $key );
+            $this->assertSame( 5, AI4D_Topics_Settings::sanitize( array( $key => 9 ) )[ $key ], $key );
+            $this->assertSame( 4, AI4D_Topics_Settings::sanitize( array( $key => ' 4 ' ) )[ $key ], $key );
+            $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( $key => 'x' ) )[ $key ], $key );
+            $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( $key => array() ) )[ $key ], $key );
+        }
+    }
+
+    public function test_similar_limit() {
+        $f = array( 'AI4D_Topics_Settings', 'similar_limit' );
+        $this->assertSame( 3, $f( array( 'similar_count' => 3 ), 'other' ) );
+        $this->assertSame( 3, $f( array( 'similar_count' => '3' ), 'other' ) );
+        $this->assertSame( 3, $f( array( 'similar_count' => '' ), 'other' ) );
+        $this->assertSame( 3, $f( array(), 'other' ) );
+        $this->assertSame( 1, $f( array( 'similar_count' => 0 ), 'other' ) );
+        $this->assertSame( 5, $f( array( 'similar_count' => 7 ), 'other' ) );
+        $this->assertSame( 3, $f( array( 'similar_count' => 'abc' ), 'other' ) );
+        $this->assertSame( 2, $f( array( 'similar_same_count' => '' ), 'same' ) );
+        $this->assertSame( 2, $f( array(), 'same' ) );
+        $this->assertSame( 4, $f( array( 'similar_same_count' => 4 ), 'same' ) );
+    }
+
+    public function test_same_percentile_sanitize() {
+        $this->assertSame( '99', AI4D_Topics_Settings::sanitize( array( 'similar_same_min_percentile' => '99' ) )['similar_same_min_percentile'] );
+        $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( 'similar_same_min_percentile' => '98' ) )['similar_same_min_percentile'] );
+        $this->assertSame( '', AI4D_Topics_Settings::sanitize( array( 'similar_same_min_percentile' => array() ) )['similar_same_min_percentile'] );
+    }
+
+    public function test_same_switch_and_header() {
+        $s = AI4D_Topics_Settings::sanitize( array( 'similar_same_show' => '1', 'similar_same_header_text' => '<b>Α</b>' ) );
+        $this->assertTrue( $s['similar_same_show'] );
+        $this->assertSame( 'Α', $s['similar_same_header_text'] );
+    }
+
+    public function test_exclude_prefixes_sanitize() {
+        $s = AI4D_Topics_Settings::sanitize( array( 'similar_exclude_prefixes' => "ΜΕΡΟΣ\n\n ΚΕΦΑΛΑΙΟ \nΜΕΡΟΣ" ) );
+        $this->assertSame( array( 'ΜΕΡΟΣ', 'ΚΕΦΑΛΑΙΟ' ), $s['similar_exclude_prefixes'] );
+    }
+
+    public function test_has_excluded_prefix() {
+        $s = array( 'similar_exclude_prefixes' => array( 'ΜΕΡΟΣ', 'κεφάλαιο' ) );
+        foreach ( array( 'ΜΕΡΟΣ Ζ’', 'Μέρος Α', 'ΜΕΡΟΣ', 'Μέρος: Γενικές', 'ΚΕΦΑΛΑΙΟ Α’ Σκοπός', 'Κεφάλαιο εταιρείας' ) as $t ) {
+            $this->assertTrue( AI4D_Topics_Settings::has_excluded_prefix( $t, $s ), $t );
+        }
+        foreach ( array( 'Μεροσκόπηση', 'Κεφαλαιοποίηση κερδών', 'Άρθρο 1 ΜΕΡΟΣ', '' ) as $t ) {
+            $this->assertFalse( AI4D_Topics_Settings::has_excluded_prefix( $t, $s ), $t );
+        }
+        foreach ( array( 'ΜΕΡΟΣ Ζ’', 'Μέρος Α', '' ) as $t ) {
+            $this->assertFalse( AI4D_Topics_Settings::has_excluded_prefix( $t, array( 'similar_exclude_prefixes' => array() ) ), $t );
+            $this->assertFalse( AI4D_Topics_Settings::has_excluded_prefix( $t, array() ), $t );
+        }
+        $this->assertFalse( AI4D_Topics_Settings::has_excluded_prefix( '“Τίτλος”', array( 'similar_exclude_prefixes' => array( '  ' ) ) ) );
     }
 
     public function test_similar_min_percentile_whitelist() {

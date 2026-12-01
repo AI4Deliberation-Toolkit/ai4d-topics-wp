@@ -533,7 +533,9 @@ class Test_Admin extends AI4D_Topics_Test_Case {
 
         $this->assertStringContainsString( 'Consultations and similar articles', $output );
         foreach ( array( 'send_groups', 'send_titles', 'consultation_tag', 'skip_titles', 'similar_show',
-                         'similar_count', 'similar_header_text', 'similar_min_percentile' ) as $field ) {
+                         'similar_count', 'similar_header_text', 'similar_min_percentile',
+                         'similar_same_show', 'similar_same_count', 'similar_same_header_text',
+                         'similar_same_min_percentile', 'similar_exclude_prefixes' ) as $field ) {
             $this->assertStringContainsString( "ai4d_topics_settings[{$field}]", $output, $field );
         }
         $this->assertStringContainsString( 'ai4d_topics_settings[background_post_types][]', $output );
