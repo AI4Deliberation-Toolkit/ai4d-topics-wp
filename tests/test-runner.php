@@ -1492,6 +1492,34 @@ class Test_Runner extends AI4D_Topics_Test_Case {
         $this->assertSame( array(), $urls );
     }
 
+    public function test_force_delete_marks_refresh_only_for_published_when_same_on() {
+        $key = 'ai4d_topics_similar_refresh_at';
+        $this->set( array( 'similar_same_show' => true ) );
+        $pub   = $this->article();
+        $draft = self::factory()->post->create( array( 'post_type' => 'post', 'post_status' => 'draft' ) );
+        $urls  = array();
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$urls ) {
+            $urls[] = $url;
+            return new WP_Error( 'http_request_failed', 'recorded' );
+        }, 1, 3 );
+        $runner = $this->runner();
+
+        delete_option( $key );
+        $runner->on_deleted_post( $pub, get_post( $pub ) );
+        $this->assertEqualsWithDelta( time(), (int) get_option( $key ), 5 );
+
+        delete_option( $key );
+        $runner->on_deleted_post( $draft, get_post( $draft ) );
+        $this->assertFalse( get_option( $key ) );
+
+        $this->set( array( 'similar_same_show' => false ) );
+        delete_option( $key );
+        $runner->on_deleted_post( $pub, get_post( $pub ) );
+        $this->assertFalse( get_option( $key ) );
+
+        $this->assertSame( array(), $urls );
+    }
+
     // -------------------------------------------------------------- read-only
 
     public function test_pass_writes_no_posts() {

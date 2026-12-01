@@ -102,7 +102,8 @@ class AI4D_Topics_Runner {
     }
 
     public function on_deleted_post( $post_id, $post = null ): void {
-        $this->trigger( $post instanceof WP_Post ? $post : $post_id );
+        // A force-delete fires no transition_post_status: a published article going away changes its neighbours' lists.
+        $this->trigger( $post instanceof WP_Post ? $post : $post_id, $post instanceof WP_Post && $post->post_status === 'publish' );
     }
 
     public function on_set_object_terms( $object_id, $terms = null, $tt_ids = null, $taxonomy = '' ): void {
