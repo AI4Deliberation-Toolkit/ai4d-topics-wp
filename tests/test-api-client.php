@@ -660,6 +660,32 @@ class Test_API_Client extends WP_UnitTestCase {
         $this->assertSame( array(), $r['data']['items'] );
     }
 
+    public function test_similar_wide_other_request_query() {
+        $this->use_gateway_mode();
+        $this->stub_http( $this->ok( array( 'output' => array( 'results' => array() ) ) ) );
+        ( new AI4D_Topics_API_Client() )->get_similar( 42, array(
+            'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null, 'min_percentile' => '99.9',
+        ) );
+        $this->assertStringEndsWith( '?platform=wordpress-opengov&article_id=42&k=100&exclude_same_group=true&min_percentile=99.9', $this->captured_request['url'] );
+    }
+
+    public function test_similar_no_exclusion_query() {
+        update_option( 'ai4d_topics_settings', array( 'backend_url' => 'https://tk.example.com' ) );
+        $this->stub_http( $this->ok( array( 'results' => array() ) ) );
+        ( new AI4D_Topics_API_Client() )->get_similar( 42, array( 'k' => 100, 'exclude_same_group' => false, 'max_per_group' => null ) );
+        $this->assertStringEndsWith( '/42/similar?k=100', $this->captured_request['url'] );
+    }
+
+    public function test_similar_k_clamped() {
+        update_option( 'ai4d_topics_settings', array( 'backend_url' => 'https://tk.example.com' ) );
+        $this->stub_http( $this->ok( array( 'results' => array() ) ) );
+        $client = new AI4D_Topics_API_Client();
+        $client->get_similar( 42, array( 'k' => 500 ) );
+        $this->assertStringContainsString( '?k=100&', $this->captured_request['url'] );
+        $client->get_similar( 42, array( 'k' => 0 ) );
+        $this->assertStringContainsString( '?k=1&', $this->captured_request['url'] );
+    }
+
     public function test_get_similar_parses_and_type_checks() {
         $this->stub_http( $this->ok( array(
             'profile' => 'p1', 'threshold' => 0.41, 'source_standard_clause' => true,

@@ -168,7 +168,11 @@ class AI4D_Topics_API_Client {
     /**
      * Suggestions for an article (spec §6.6). Never throws.
      *
-     * @param array $params Optional 'min_percentile' (string).
+     * @param array $params Optional:
+     *   'min_percentile' (string);
+     *   'k' (int, clamped 1..100, default SIMILAR_K);
+     *   'exclude_same_group' (bool, default true; sent only when true);
+     *   'max_per_group' (?int; key absent = 1, present with null = not sent).
      * @return array{data: ?array, error: ?string, error_class: ?string, not_found: bool}
      *   data = {profile: ?string, threshold: ?float, source_standard_clause: bool,
      *           items: [{id: int, score: float, group: ?string}]}
@@ -187,9 +191,15 @@ class AI4D_Topics_API_Client {
             $query['platform']   = self::PLATFORM;
             $query['article_id'] = (string) $post_id;
         }
-        $query['k']                  = (string) self::SIMILAR_K;
-        $query['exclude_same_group'] = 'true';
-        $query['max_per_group']      = '1';
+        $k = isset( $params['k'] ) ? (int) $params['k'] : self::SIMILAR_K;
+        $query['k'] = (string) max( 1, min( 100, $k ) );
+        if ( ! array_key_exists( 'exclude_same_group', $params ) || $params['exclude_same_group'] ) {
+            $query['exclude_same_group'] = 'true';
+        }
+        $max_per_group = array_key_exists( 'max_per_group', $params ) ? $params['max_per_group'] : 1;
+        if ( $max_per_group !== null ) {
+            $query['max_per_group'] = (string) (int) $max_per_group;
+        }
         if ( isset( $params['min_percentile'] ) && $params['min_percentile'] !== '' ) {
             $query['min_percentile'] = (string) $params['min_percentile'];
         }
