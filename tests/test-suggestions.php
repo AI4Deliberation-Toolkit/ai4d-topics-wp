@@ -96,8 +96,8 @@ class Test_Suggestions extends AI4D_Topics_Test_Case {
         $this->suggestions->refresh( $id );
         update_option( 'ai4d_topics_settings', array_merge( get_option( 'ai4d_topics_settings' ), array( 'similar_min_percentile' => '95' ) ) );
         $this->suggestions->refresh( $id );
-        $this->assertSame( array(), $this->client->calls[0][1] );
-        $this->assertSame( array( 'min_percentile' => '95' ), $this->client->calls[1][1] );
+        $this->assertSame( array( 'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null ), $this->client->calls[0][1] );
+        $this->assertSame( array( 'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null, 'min_percentile' => '95' ), $this->client->calls[1][1] );
     }
 
     public function test_404_never_sent_stores_empty() {
@@ -213,5 +213,291 @@ class Test_Suggestions extends AI4D_Topics_Test_Case {
         $this->mark_sent( $id );
         $this->assertSame( 'missing_after_resend', $this->suggestions->refresh( $id ) );
         $this->assertContains( $id, AI4D_Topics_Suggestions::missing_after_resend_ids() );
+    }
+
+    // --- 0.3.0: the same-consultation part ---
+
+    private function settings( array $extra ): void {
+        update_option( 'ai4d_topics_settings', array_merge( get_option( 'ai4d_topics_settings' ), $extra ) );
+    }
+
+    /** Switch on, and an article in group '12'. */
+    private function grouped_post( string $group = '12' ): int {
+        $this->settings( array( 'similar_same_show' => true ) );
+        $id = $this->post();
+        update_post_meta( $id, '_ai4d_group', $group );
+        return $id;
+    }
+
+    private static function item( int $id, $group, float $score = 0.9 ): array {
+        return array( 'id' => $id, 'score' => $score, 'group' => $group );
+    }
+
+    private function same_requests_ok( array $same_items = array() ): void {
+        $this->client->answers = array(
+            AI4D_Test_Similar_Client::ok( array( self::item( 3, '40' ) ) ),
+            AI4D_Test_Similar_Client::ok( $same_items ),
+        );
+    }
+
+    public function test_switch_off_single_request_no_same() {
+        $id = $this->post();
+        update_post_meta( $id, '_ai4d_group', '12' );
+        $this->client->answers = array( AI4D_Test_Similar_Client::ok(), AI4D_Test_Similar_Client::ok() );
+        $this->assertSame( 'stored', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 1, $this->client->calls );
+        $this->assertSame( array( 'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null ), $this->client->calls[0][1] );
+        $this->assertArrayNotHasKey( 'same', $this->stored( $id ) );
+
+        $this->settings( array( 'similar_min_percentile' => '95' ) );
+        $this->suggestions->refresh( $id );
+        $this->assertCount( 2, $this->client->calls );
+        $this->assertSame( array( 'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null, 'min_percentile' => '95' ), $this->client->calls[1][1] );
+        $this->assertArrayNotHasKey( 'same', $this->stored( $id ) );
+    }
+
+    public function test_first_request_fails_no_second() {
+        $id = $this->grouped_post();
+        $this->client->answers = array( AI4D_Test_Similar_Client::fail( 'backend_500' ), AI4D_Test_Similar_Client::ok() );
+        $this->assertSame( 'failed', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 1, $this->client->calls );
+        $this->assertNull( $this->stored( $id ) );
+        $this->assertSame( 'backend_500', $this->suggestions->last_error()['code'] );
+    }
+
+    public function test_not_found_with_switch_on_not_due_again() {
+        $id = $this->grouped_post();
+        $this->client->answers = array( AI4D_Test_Similar_Client::not_found(), AI4D_Test_Similar_Client::ok() );
+        $this->assertSame( 'empty', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 1, $this->client->calls );
+        $s = $this->stored( $id );
+        $this->assertSame( array(), $s['items'] );
+        $this->assertSame( array( 'fetched_at', 'group', 'threshold', 'items', 'neighbours' ), array_keys( $s['same'] ) );
+        $this->assertSame( '12', $s['same']['group'] );
+        $this->assertNull( $s['same']['threshold'] );
+        $this->assertSame( array(), $s['same']['items'] );
+        $this->assertSame( array(), $s['same']['neighbours'] );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_other_keeps_30() {
+        $id    = $this->post();
+        $items = array();
+        for ( $i = 0; $i < 40; $i++ ) {
+            $items[] = self::item( 100 + $i, (string) ( $i % 10 ) );
+        }
+        $this->client->answers[] = AI4D_Test_Similar_Client::ok( $items );
+        $this->suggestions->refresh( $id );
+        $this->assertSame( array_slice( $items, 0, 30 ), $this->stored( $id )['items'] );
+    }
+
+    public function test_other_caps_5_per_group() {
+        $id    = $this->post();
+        $items = array();
+        for ( $i = 0; $i < 8; $i++ ) {
+            $items[] = self::item( 100 + $i, '7' );
+        }
+        $items[] = self::item( 200, '8' );
+        $items[] = self::item( 201, '8' );
+        for ( $i = 0; $i < 3; $i++ ) {
+            $items[] = self::item( 300 + $i, null );
+        }
+        $this->client->answers[] = AI4D_Test_Similar_Client::ok( $items );
+        $this->suggestions->refresh( $id );
+        $expected = array_merge( array_slice( $items, 0, 5 ), array_slice( $items, 8, 5 ) );
+        $this->assertCount( 10, $expected );
+        $this->assertSame( $expected, $this->stored( $id )['items'] );
+    }
+
+    public function test_switch_on_two_requests_and_same_stored() {
+        $id = $this->grouped_post( '12' );
+        $this->settings( array( 'similar_same_min_percentile' => '99', 'similar_min_percentile' => '99.9' ) );
+        $this->same_requests_ok( array(
+            self::item( 21, '12', 0.95 ),
+            self::item( 22, '13' ),
+            self::item( 23, null ),
+            self::item( 24, 12, 0.85 ),
+        ) );
+        $this->assertSame( 'stored', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 2, $this->client->calls );
+        $this->assertSame( array( 'k' => 100, 'exclude_same_group' => true, 'max_per_group' => null, 'min_percentile' => '99.9' ), $this->client->calls[0][1] );
+        $this->assertSame( array( 'k' => 100, 'exclude_same_group' => false, 'max_per_group' => null, 'min_percentile' => '99' ), $this->client->calls[1][1] );
+
+        $s = $this->stored( $id );
+        $this->assertSame( array( 'fetched_at', 'profile', 'threshold', 'source_standard_clause', 'items', 'same' ), array_keys( $s ) );
+        $this->assertSame( array( self::item( 3, '40' ) ), $s['items'] );
+        $this->assertSame( array( 'fetched_at', 'group', 'threshold', 'items', 'neighbours' ), array_keys( $s['same'] ) );
+        $this->assertSame( '12', $s['same']['group'] );
+        $this->assertSame( 0.8, $s['same']['threshold'] );
+        $this->assertSame( array( self::item( 21, '12', 0.95 ), self::item( 24, '12', 0.85 ) ), $s['same']['items'] );
+        $this->assertSame( array(), $s['same']['neighbours'] );
+        $this->assertEqualsWithDelta( time(), $s['same']['fetched_at'], 5 );
+        $this->assertNull( $this->suggestions->last_error() );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_same_keeps_20() {
+        $id    = $this->grouped_post( '12' );
+        $items = array();
+        for ( $i = 0; $i < 25; $i++ ) {
+            $items[] = self::item( 100 + $i, '12' );
+        }
+        $this->same_requests_ok( $items );
+        $this->suggestions->refresh( $id );
+        $this->assertSame( array_slice( $items, 0, 20 ), $this->stored( $id )['same']['items'] );
+    }
+
+    public function test_same_neighbours_stored() {
+        $tag = (int) self::factory()->tag->create( array( 'name' => 'same-nb' ) );
+        $loop = '<!-- wp:query ' . wp_json_encode( array( 'query' => array(
+            'postType' => 'post', 'perPage' => 10, 'orderBy' => 'title', 'order' => 'asc', 'taxQuery' => array( 'post_tag' => array( $tag ) ),
+        ) ) ) . ' --><div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --></div><!-- /wp:query -->';
+        $c = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Consultation', 'post_content' => $loop ) );
+        wp_set_object_terms( $c, array( 'deliberation' ), 'post_tag' );
+        $mk = function ( string $title ) use ( $tag ) {
+            $p = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => $title, 'post_content' => 'Body.' ) );
+            wp_set_object_terms( $p, array( $tag ), 'post_tag' );
+            return $p;
+        };
+        $x = $mk( 'C' );
+        $a = $mk( 'A' );
+        $b = $mk( 'B' );
+        $this->settings( array( 'similar_same_show' => true ) );
+        update_post_meta( $b, '_ai4d_group', (string) $c );
+
+        $this->same_requests_ok();
+        $this->assertSame( 'stored', $this->suggestions->refresh( $b ) );
+        $this->assertSame( array( $a, $x ), $this->stored( $b )['same']['neighbours'] );
+    }
+
+    public function test_switch_on_no_group_one_request() {
+        $this->settings( array( 'similar_same_show' => true ) );
+        $id = $this->post();
+        $this->same_requests_ok();
+        $this->assertSame( 'stored', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 1, $this->client->calls );
+        $this->assertArrayNotHasKey( 'same', $this->stored( $id ) );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_source_standard_clause_skips_second_request() {
+        $id     = $this->grouped_post();
+        $answer = AI4D_Test_Similar_Client::ok();
+        $answer['data']['source_standard_clause'] = true;
+        $this->client->answers = array( $answer, AI4D_Test_Similar_Client::ok( array( self::item( 5, '12' ) ) ) );
+        $this->assertSame( 'stored', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 1, $this->client->calls );
+        $s = $this->stored( $id );
+        $this->assertTrue( $s['source_standard_clause'] );
+        $this->assertSame( '12', $s['same']['group'] );
+        $this->assertSame( array(), $s['same']['items'] );
+        $this->assertNull( $s['same']['threshold'] );
+        $this->assertSame( array(), $s['same']['neighbours'] );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_second_request_fails_nothing_stored() {
+        $id = $this->grouped_post();
+        $this->same_requests_ok( array( self::item( 9, '12' ) ) );
+        $this->suggestions->refresh( $id );
+        $before = get_post_meta( $id, '_ai4d_similar', true );
+        $this->assertArrayHasKey( 'same', json_decode( $before, true ) );
+
+        $this->client->answers = array(
+            AI4D_Test_Similar_Client::ok( array( self::item( 50, '41' ) ) ),
+            AI4D_Test_Similar_Client::fail( 'backend_503' ),
+        );
+        $this->assertSame( 'failed', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 4, $this->client->calls );
+        $this->assertSame( $before, get_post_meta( $id, '_ai4d_similar', true ) );
+        $retry = json_decode( get_post_meta( $id, '_ai4d_similar_retry', true ), true );
+        $this->assertSame( 'backend_503', $retry['code'] );
+        $this->assertSame( 1, $retry['attempts'] );
+        $this->assertSame( 'backend_503', $this->suggestions->last_error()['code'] );
+    }
+
+    public function test_second_request_404_discards_first() {
+        $id = $this->grouped_post();
+        $this->client->answers = array(
+            AI4D_Test_Similar_Client::ok( array( self::item( 50, '41' ) ) ),
+            AI4D_Test_Similar_Client::not_found(),
+        );
+        $this->assertSame( 'empty', $this->suggestions->refresh( $id ) );
+        $this->assertCount( 2, $this->client->calls );
+        $s = $this->stored( $id );
+        $this->assertSame( array(), $s['items'] );
+        $this->assertNull( $s['threshold'] );
+        $this->assertNull( $s['profile'] );
+        // The empty value carries the empty same, like any other stored empty value
+        // with the switch on, so the article is not fetched again every pass.
+        $this->assertSame( array(), $s['same']['items'] );
+        $this->assertNull( $s['same']['threshold'] );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_click_keeps_stored_same() {
+        $id   = $this->grouped_post();
+        $same = array( 'fetched_at' => time() - 100, 'group' => '12', 'threshold' => 0.7, 'items' => array( self::item( 9, '12' ) ), 'neighbours' => array( 4 ) );
+        update_post_meta( $id, '_ai4d_similar', wp_slash( wp_json_encode( array(
+            'fetched_at' => time() - 100, 'profile' => 'el-mpnet', 'threshold' => 0.8, 'source_standard_clause' => false, 'items' => array(), 'same' => $same,
+        ) ) ) );
+        update_option( 'ai4d_topics_similar_refresh_at', time() - 50 );
+
+        $this->same_requests_ok( array( self::item( 77, '12' ) ) );
+        $this->assertSame( 'stored', $this->suggestions->refresh( $id, false ) );
+        $this->assertCount( 1, $this->client->calls );
+        $s = $this->stored( $id );
+        $this->assertSame( $same, $s['same'] );
+        $this->assertSame( array( self::item( 3, '40' ) ), $s['items'] );
+        $this->assertEqualsWithDelta( time(), $s['fetched_at'], 5 );
+        $this->assertTrue( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_click_without_stored_same_stores_none() {
+        $id = $this->grouped_post();
+        $this->same_requests_ok( array( self::item( 77, '12' ) ) );
+        $this->assertSame( 'stored', $this->suggestions->refresh( $id, false ) );
+        $this->assertCount( 1, $this->client->calls );
+        $this->assertArrayNotHasKey( 'same', $this->stored( $id ) );
+        $this->assertTrue( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    private function store_02x_value( int $id ): void {
+        update_post_meta( $id, '_ai4d_similar', wp_slash( wp_json_encode( array(
+            'fetched_at' => time(), 'profile' => 'el-mpnet', 'threshold' => 0.8, 'source_standard_clause' => false, 'items' => array(),
+        ) ) ) );
+        update_option( 'ai4d_topics_similar_refresh_at', time() - 50 );
+    }
+
+    public function test_is_due_when_same_missing() {
+        $id = $this->grouped_post();
+        $this->store_02x_value( $id );
+        $this->assertTrue( AI4D_Topics_Suggestions::is_due( $id ) );
+
+        $off = array_merge( AI4D_Topics_Settings::get_all(), array( 'similar_same_show' => false ) );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id, $off ) );
+        $this->settings( array( 'similar_same_show' => false ) );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+        $on = array_merge( AI4D_Topics_Settings::get_all(), array( 'similar_same_show' => true ) );
+        $this->assertTrue( AI4D_Topics_Suggestions::is_due( $id, $on ) );
+    }
+
+    public function test_is_due_respects_retry_with_same_missing() {
+        $id = $this->grouped_post();
+        $this->store_02x_value( $id );
+        update_post_meta( $id, '_ai4d_similar_retry', wp_slash( wp_json_encode( array( 'attempts' => 1, 'next_at' => time() + 300 ) ) ) );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
+    }
+
+    public function test_is_due_when_same_older_than_marker() {
+        $id = $this->grouped_post();
+        update_post_meta( $id, '_ai4d_similar', wp_slash( wp_json_encode( array(
+            'fetched_at' => time(), 'profile' => 'el-mpnet', 'threshold' => 0.8, 'source_standard_clause' => false, 'items' => array(),
+            'same' => array( 'fetched_at' => time() - 100, 'group' => '12', 'threshold' => 0.7, 'items' => array(), 'neighbours' => array() ),
+        ) ) ) );
+        update_option( 'ai4d_topics_similar_refresh_at', time() - 50 );
+        $this->assertTrue( AI4D_Topics_Suggestions::is_due( $id ) );
+        update_option( 'ai4d_topics_similar_refresh_at', time() - 150 );
+        $this->assertFalse( AI4D_Topics_Suggestions::is_due( $id ) );
     }
 }
