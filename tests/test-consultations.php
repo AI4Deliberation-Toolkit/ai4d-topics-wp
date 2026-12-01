@@ -64,6 +64,98 @@ class Test_Consultations extends AI4D_Topics_Test_Case {
         $this->assertSame( (string) $c, AI4D_Topics_Consultations::group_for( get_post( $orphan ) ) );
     }
 
+    public function test_members_keep_query_loop_order() {
+        $t1 = $this->tag( 'ord-title' );
+        $c1 = $this->consultation( $this->loop_markup( $this->flat_query( array( $t1 ), array( 'orderBy' => 'title', 'order' => 'asc' ) ) ) );
+        $pc = $this->article( array( $t1 ), array( 'post_title' => 'C' ) );
+        $pa = $this->article( array( $t1 ), array( 'post_title' => 'A' ) );
+        $pb = $this->article( array( $t1 ), array( 'post_title' => 'B' ) );
+
+        $t2 = $this->tag( 'ord-date' );
+        $c2 = $this->consultation( $this->loop_markup( $this->flat_query( array( $t2 ) ) ) );
+        $d1 = $this->article( array( $t2 ), array( 'post_date' => '2024-01-01 10:00:00' ) );
+        $d3 = $this->article( array( $t2 ), array( 'post_date' => '2024-03-01 10:00:00' ) );
+        $d2 = $this->article( array( $t2 ), array( 'post_date' => '2024-02-01 10:00:00' ) );
+
+        $m = AI4D_Topics_Consultations::members();
+        $this->assertSame( array( $pa, $pb, $pc ), $m['consultations'][ $c1 ]['members'] );
+        $this->assertSame( array( $d3, $d2, $d1 ), $m['consultations'][ $c2 ]['members'] );
+    }
+
+    private function ordered_loop(): array {
+        $t = $this->tag( 'nb-tag' );
+        $c = $this->consultation( $this->loop_markup( $this->flat_query( array( $t ), array( 'orderBy' => 'title', 'order' => 'asc' ) ) ) );
+        $x = $this->article( array( $t ), array( 'post_title' => 'C' ) );
+        $a = $this->article( array( $t ), array( 'post_title' => 'A' ) );
+        $b = $this->article( array( $t ), array( 'post_title' => 'B' ) );
+        return array( $c, $a, $b, $x );
+    }
+
+    public function test_neighbours_query_loop() {
+        list( $c, $a, $b, $x ) = $this->ordered_loop();
+        $g = (string) $c;
+        $this->assertSame( array( $b ), AI4D_Topics_Consultations::neighbours( get_post( $a ), $g ) );
+        $this->assertSame( array( $a, $x ), AI4D_Topics_Consultations::neighbours( get_post( $b ), $g ) );
+        $this->assertSame( array( $b ), AI4D_Topics_Consultations::neighbours( get_post( $x ), $g ) );
+        $outside = $this->article();
+        $this->assertSame( array(), AI4D_Topics_Consultations::neighbours( get_post( $outside ), $g ) );
+    }
+
+    private function opengov_fixture(): array {
+        register_post_type( 'ogd_deliberation', array( 'public' => true, 'hierarchical' => true ) );
+        register_post_type( 'ogd_article', array( 'public' => true, 'hierarchical' => true ) );
+        $parent = $this->factory->post->create( array( 'post_type' => 'ogd_deliberation' ) );
+        $mk     = function ( int $order, array $extra = array() ) use ( $parent ) {
+            return $this->factory->post->create( array_merge( array( 'post_type' => 'ogd_article', 'post_parent' => $parent, 'menu_order' => $order ), $extra ) );
+        };
+        return array( $parent, $mk );
+    }
+
+    public function test_neighbours_opengov_order() {
+        list( $parent, $mk ) = $this->opengov_fixture();
+        $o2  = $mk( 2 );
+        $o1a = $mk( 1 );
+        $o1b = $mk( 1 );
+        $o3  = $mk( 3 );
+        $mk( 1, array( 'post_status' => 'draft' ) );
+        $this->factory->post->create( array( 'post_type' => 'ogd_deliberation', 'post_parent' => $parent, 'menu_order' => 1 ) );
+        $g = (string) $parent;
+
+        // Order: o1a, o1b, o2, o3.
+        $this->assertSame( array( $o1b ), AI4D_Topics_Consultations::neighbours( get_post( $o1a ), $g ) );
+        $this->assertSame( array( $o1a, $o2 ), AI4D_Topics_Consultations::neighbours( get_post( $o1b ), $g ) );
+        $this->assertSame( array( $o1b, $o3 ), AI4D_Topics_Consultations::neighbours( get_post( $o2 ), $g ) );
+        $this->assertSame( array( $o2 ), AI4D_Topics_Consultations::neighbours( get_post( $o3 ), $g ) );
+    }
+
+    public function test_neighbours_opengov_memoised() {
+        list( $parent, $mk ) = $this->opengov_fixture();
+        $a     = $mk( 1 );
+        $b     = $mk( 2 );
+        $count = 0;
+        $cb    = function ( $q ) use ( &$count, $parent ) {
+            if ( (int) $q->get( 'post_parent' ) === $parent ) {
+                $count++;
+            }
+        };
+        add_action( 'pre_get_posts', $cb );
+        $g = (string) $parent;
+        AI4D_Topics_Consultations::neighbours( get_post( $a ), $g );
+        AI4D_Topics_Consultations::neighbours( get_post( $b ), $g );
+        $this->assertSame( 1, $count );
+        AI4D_Topics_Consultations::reset();
+        AI4D_Topics_Consultations::neighbours( get_post( $a ), $g );
+        $this->assertSame( 2, $count );
+        remove_action( 'pre_get_posts', $cb );
+    }
+
+    public function test_neighbours_wrong_group() {
+        list( $parent, $mk ) = $this->opengov_fixture();
+        $a = $mk( 1 );
+        $mk( 2 );
+        $this->assertSame( array(), AI4D_Topics_Consultations::neighbours( get_post( $a ), '999999' ) );
+    }
+
     public function test_query_loop_flat_tag_filter() {
         $tag = $this->tag( 'topic-a' );
         $c   = $this->consultation( $this->loop_markup( $this->flat_query( array( $tag ) ) ) );

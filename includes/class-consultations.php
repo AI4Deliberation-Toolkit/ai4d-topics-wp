@@ -10,11 +10,61 @@ class AI4D_Topics_Consultations {
     /** @var ?array */
     private static $memo = null;
 
+    /** @var array<int, int[]> Published children per parent, in listing order. */
+    private static $children_memo = array();
+
     /** How many synced patterns may be nested when looking for Query Loops. */
     const MAX_PATTERN_DEPTH = 10;
 
     public static function reset(): void {
-        self::$memo = null;
+        self::$memo          = null;
+        self::$children_memo = array();
+    }
+
+    /**
+     * The IDs directly before and after an article in its consultation's
+     * listing order (0, 1 or 2 IDs, before first). Background use only.
+     *
+     * @return int[]
+     */
+    public static function neighbours( WP_Post $post, string $group ): array {
+        try {
+            $parent = (int) $post->post_parent;
+            if ( $parent > 0 && (string) $parent === $group ) {
+                if ( ! isset( self::$children_memo[ $parent ] ) ) {
+                    $ids = get_posts( array(
+                        'post_type'        => $post->post_type,
+                        'post_parent'      => $parent,
+                        'post_status'      => 'publish',
+                        'orderby'          => array( 'menu_order' => 'ASC', 'ID' => 'ASC' ),
+                        'posts_per_page'   => -1,
+                        'fields'           => 'ids',
+                        'suppress_filters' => true,
+                        'no_found_rows'    => true,
+                    ) );
+                    self::$children_memo[ $parent ] = array_map( 'intval', $ids );
+                }
+                $list = self::$children_memo[ $parent ];
+            } else {
+                $m    = self::members();
+                $list = $m['consultations'][ (int) $group ]['members'] ?? array();
+            }
+
+            $pos = array_search( (int) $post->ID, $list, true );
+            if ( $pos === false ) {
+                return array();
+            }
+            $out = array();
+            if ( $pos > 0 ) {
+                $out[] = (int) $list[ $pos - 1 ];
+            }
+            if ( isset( $list[ $pos + 1 ] ) ) {
+                $out[] = (int) $list[ $pos + 1 ];
+            }
+            return $out;
+        } catch ( \Throwable $e ) {
+            return array();
+        }
     }
 
     /**
