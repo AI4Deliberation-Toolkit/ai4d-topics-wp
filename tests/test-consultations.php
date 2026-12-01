@@ -206,4 +206,105 @@ class Test_Consultations extends AI4D_Topics_Test_Case {
         AI4D_Topics_Consultations::reset();
         $this->assertSame( (string) $c, AI4D_Topics_Consultations::group_for( get_post( $a ) ) );
     }
+
+    private function pattern( string $content, array $extra = array() ): int {
+        return (int) $this->factory->post->create( array_merge( array(
+            'post_type'    => 'wp_block',
+            'post_status'  => 'publish',
+            'post_title'   => 'Pattern',
+            'post_content' => $content,
+        ), $extra ) );
+    }
+
+    private function ref( int $id ): string {
+        return '<!-- wp:block {"ref":' . $id . '} /-->';
+    }
+
+    private function consultation_info( int $c ): array {
+        AI4D_Topics_Consultations::reset();
+        $m = AI4D_Topics_Consultations::members();
+        return $m['consultations'][ $c ];
+    }
+
+    public function test_loop_inside_synced_pattern() {
+        $tag = $this->tag( 'topic-sp' );
+        $a   = $this->article( array( $tag ) );
+        $this->article();
+        $p = $this->pattern( $this->loop_markup( $this->flat_query( array( $tag ) ) ) );
+        $c = $this->consultation( $this->ref( $p ) );
+
+        $info = $this->consultation_info( $c );
+        $this->assertSame( array( $a ), $info['members'] );
+        $this->assertNull( $info['warning'] );
+    }
+
+    public function test_pattern_inside_group_and_nested_pattern() {
+        $tag = $this->tag( 'topic-nest' );
+        $a   = $this->article( array( $tag ) );
+        $p   = $this->pattern( $this->loop_markup( $this->flat_query( array( $tag ) ) ) );
+
+        $c1 = $this->consultation( '<!-- wp:group --><div class="wp-block-group">' . $this->ref( $p ) . '</div><!-- /wp:group -->' );
+        $info = $this->consultation_info( $c1 );
+        $this->assertSame( array( $a ), $info['members'] );
+        $this->assertNull( $info['warning'] );
+
+        $outer = $this->pattern( '<!-- wp:group --><div class="wp-block-group">' . $this->ref( $p ) . '</div><!-- /wp:group -->' );
+        $c2    = $this->consultation( $this->ref( $outer ) );
+        $info  = $this->consultation_info( $c2 );
+        $this->assertSame( array( $a ), $info['members'] );
+        $this->assertNull( $info['warning'] );
+    }
+
+    public function test_pattern_cycles_terminate() {
+        $self = $this->pattern( 'x' );
+        wp_update_post( array( 'ID' => $self, 'post_content' => $this->ref( $self ) ) );
+        $c = $this->consultation( $this->ref( $self ) );
+        $this->assertSame( 'no_query_loop', $this->consultation_info( $c )['warning'] );
+
+        $p1 = $this->pattern( 'x' );
+        $p2 = $this->pattern( $this->ref( $p1 ) );
+        wp_update_post( array( 'ID' => $p1, 'post_content' => $this->ref( $p2 ) ) );
+        $c2 = $this->consultation( $this->ref( $p1 ) );
+        $this->assertSame( 'no_query_loop', $this->consultation_info( $c2 )['warning'] );
+
+        $tag = $this->tag( 'topic-cyc' );
+        $a   = $this->article( array( $tag ) );
+        $q1  = $this->pattern( 'x' );
+        $q2  = $this->pattern( $this->ref( $q1 ) . $this->loop_markup( $this->flat_query( array( $tag ) ) ) );
+        wp_update_post( array( 'ID' => $q1, 'post_content' => $this->ref( $q2 ) ) );
+        $c3   = $this->consultation( $this->ref( $q1 ) );
+        $info = $this->consultation_info( $c3 );
+        $this->assertSame( array( $a ), $info['members'] );
+        $this->assertNull( $info['warning'] );
+    }
+
+    public function test_deep_nesting_is_capped() {
+        $tag = $this->tag( 'topic-deep' );
+        $this->article( array( $tag ) );
+        $id = $this->pattern( $this->loop_markup( $this->flat_query( array( $tag ) ) ) );
+        for ( $i = 0; $i < 15; $i++ ) {
+            $id = $this->pattern( $this->ref( $id ) );
+        }
+        $c = $this->consultation( $this->ref( $id ) );
+        $this->assertSame( 'no_query_loop', $this->consultation_info( $c )['warning'] );
+    }
+
+    public function test_unusable_pattern_refs_are_ignored() {
+        $tag    = $this->tag( 'topic-bad' );
+        $markup = $this->loop_markup( $this->flat_query( array( $tag ) ) );
+        $this->article( array( $tag ) );
+        $page  = $this->factory->post->create( array( 'post_type' => 'page', 'post_content' => $markup ) );
+        $draft = $this->pattern( $markup, array( 'post_status' => 'draft' ) );
+        $pw    = $this->pattern( $markup, array( 'post_password' => 'secret' ) );
+        foreach ( array( 999999, $page, $draft, $pw ) as $ref ) {
+            $c = $this->consultation( $this->ref( $ref ) );
+            $this->assertSame( 'no_query_loop', $this->consultation_info( $c )['warning'], 'ref ' . $ref );
+        }
+    }
+
+    public function test_unfiltered_loop_in_pattern() {
+        $p = $this->pattern( $this->loop_markup( array( 'postType' => 'post', 'perPage' => 10 ) ) );
+        $c = $this->consultation( $this->ref( $p ) );
+        $this->assertSame( 'unfiltered_query_loop', $this->consultation_info( $c )['warning'] );
+    }
 }

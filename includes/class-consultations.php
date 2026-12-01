@@ -10,6 +10,9 @@ class AI4D_Topics_Consultations {
     /** @var ?array */
     private static $memo = null;
 
+    /** How many synced patterns may be nested when looking for Query Loops. */
+    const MAX_PATTERN_DEPTH = 10;
+
     public static function reset(): void {
         self::$memo = null;
     }
@@ -122,8 +125,9 @@ class AI4D_Topics_Consultations {
             return array( 'members' => array(), 'warning' => 'builder_unavailable' );
         }
 
-        $loops = array();
-        self::collect_loops( parse_blocks( $content ), $loops );
+        $loops   = array();
+        $visited = array();
+        self::collect_loops( parse_blocks( $content ), $loops, $visited );
 
         $members    = array();
         $usable     = 0;
@@ -164,19 +168,33 @@ class AI4D_Topics_Consultations {
         return array( 'members' => array_keys( $members ), 'warning' => $warning );
     }
 
-    private static function collect_loops( array $blocks, array &$loops ): void {
+    /**
+     * Collects Query Loop attrs from blocks, following synced patterns
+     * (core/block with a ref) the way WordPress renders them. Never throws;
+     * cycles are cut by $visited and depth by MAX_PATTERN_DEPTH.
+     *
+     * @param array<int, bool> $visited Pattern IDs already walked.
+     */
+    private static function collect_loops( array $blocks, array &$loops, array &$visited = array(), int $depth = 0 ): void {
         foreach ( $blocks as $block ) {
             if ( ! is_array( $block ) ) {
                 continue;
             }
-            if ( ( $block['blockName'] ?? '' ) === 'core/query' ) {
-                $attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+            $name  = $block['blockName'] ?? '';
+            $attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+            if ( $name === 'core/query' ) {
                 if ( isset( $attrs['query'] ) && is_array( $attrs['query'] ) && empty( $attrs['query']['inherit'] ) ) {
                     $loops[] = $attrs;
                 }
+            } elseif ( $name === 'core/block' && isset( $attrs['ref'] ) && is_int( $attrs['ref'] ) && $depth < self::MAX_PATTERN_DEPTH && empty( $visited[ $attrs['ref'] ] ) ) {
+                $visited[ $attrs['ref'] ] = true;
+                $pattern                  = get_post( $attrs['ref'] );
+                if ( $pattern && $pattern->post_type === 'wp_block' && $pattern->post_status === 'publish' && empty( $pattern->post_password ) ) {
+                    self::collect_loops( parse_blocks( (string) $pattern->post_content ), $loops, $visited, $depth + 1 );
+                }
             }
             if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-                self::collect_loops( $block['innerBlocks'], $loops );
+                self::collect_loops( $block['innerBlocks'], $loops, $visited, $depth );
             }
         }
     }
