@@ -186,7 +186,7 @@ class AI4D_Topics_Consultations {
                 if ( isset( $attrs['query'] ) && is_array( $attrs['query'] ) && empty( $attrs['query']['inherit'] ) ) {
                     $loops[] = $attrs;
                 }
-            } elseif ( $name === 'core/block' && isset( $attrs['ref'] ) && is_int( $attrs['ref'] ) && $depth < self::MAX_PATTERN_DEPTH && empty( $visited[ $attrs['ref'] ] ) ) {
+            } elseif ( $name === 'core/block' && isset( $attrs['ref'] ) && is_int( $attrs['ref'] ) && $attrs['ref'] > 0 && $depth < self::MAX_PATTERN_DEPTH && empty( $visited[ $attrs['ref'] ] ) ) {
                 $visited[ $attrs['ref'] ] = true;
                 $pattern                  = get_post( $attrs['ref'] );
                 if ( $pattern && $pattern->post_type === 'wp_block' && $pattern->post_status === 'publish' && empty( $pattern->post_password ) ) {

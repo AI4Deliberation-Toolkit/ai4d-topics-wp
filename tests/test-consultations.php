@@ -300,6 +300,13 @@ class Test_Consultations extends AI4D_Topics_Test_Case {
             $c = $this->consultation( $this->ref( $ref ) );
             $this->assertSame( 'no_query_loop', $this->consultation_info( $c )['warning'], 'ref ' . $ref );
         }
+
+        // ref 0 must not fall back to the global $post (core skips empty refs).
+        $open = $this->pattern( $markup );
+        $GLOBALS['post'] = get_post( $open );
+        $c = $this->consultation( $this->ref( 0 ) );
+        $this->assertSame( 'no_query_loop', $this->consultation_info( $c )['warning'], 'ref 0' );
+        unset( $GLOBALS['post'] );
     }
 
     public function test_unfiltered_loop_in_pattern() {
