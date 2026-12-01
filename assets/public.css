@@ -61,3 +61,6 @@
     font-size: 0.85em;
     color: #666;
 }
+.ai4d-similar-section + .ai4d-similar-section {
+    margin-top: 1.5em;
+}

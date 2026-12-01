@@ -254,8 +254,9 @@ class AI4D_Topics_Renderer {
 
     /**
      * Log a render-path failure, once per message per 10 minutes. Never throws.
+     * Static so similar_sections() can use it; $this-> calls still work.
      */
-    public function log_render_error( int $post_id, string $message ): void {
+    public static function log_render_error( int $post_id, string $message ): void {
         try {
             $key = 'ai4d_topics_render_err_' . md5( $message );
             if ( get_transient( $key ) ) {
@@ -366,7 +367,9 @@ class AI4D_Topics_Renderer {
 
     /**
      * The "similar articles" block from stored suggestions (post meta only,
-     * no HTTP), or ''. Never throws.
+     * no HTTP), or ''. With the same-consultation switch off: one heading and
+     * list, as in 0.2.x. With it on: a section per shown list, same first.
+     * Never throws.
      */
     public function build_similar_html( WP_Post $post, array $settings ): string {
         try {
@@ -375,46 +378,31 @@ class AI4D_Topics_Renderer {
             if ( empty( $settings['similar_show'] ) || empty( $settings['send_groups'] ) ) {
                 return '';
             }
-            $stored = AI4D_Topics_Suggestions::get( $post->ID );
-            if ( $stored === null || ! isset( $stored['threshold'] ) || $stored['threshold'] === null
-                || ! is_array( $stored['items'] ?? null ) ) {
-                return '';
-            }
+            $sections = self::similar_sections( $post, $settings );
+            $other    = $sections['other'];
 
-            $limit   = AI4D_Topics_Settings::similar_limit( $settings, 'other' );
-            $current = (string) get_post_meta( $post->ID, '_ai4d_group', true );
-            $items   = array();
-
-            foreach ( $stored['items'] as $item ) {
-                if ( count( $items ) >= $limit ) {
-                    break;
+            if ( ! $sections['two'] ) {
+                if ( $other === null || ! $other['shown'] ) {
+                    return '';
                 }
-                if ( ! is_array( $item ) || ! isset( $item['id'] ) || ! is_numeric( $item['id'] ) ) {
-                    continue;
-                }
-                $id    = (int) $item['id'];
-                $other = get_post( $id );
-                if ( self::similar_item_hidden( $other, $post->ID, $current, $settings ) ) {
-                    continue;
-                }
-                $items[] = $this->similar_item_html( $other, $item['group'] ?? null );
+                return '<div class="ai4d-similar-block">'
+                     . $this->similar_header_html( (string) ( $settings['similar_header_text'] ?? '' ), $settings )
+                     . $this->similar_list_html( $other['rows'], true ) . '</div>';
             }
 
-            if ( empty( $items ) ) {
-                return '';
+            $html = '';
+            $same = $sections['same'];
+            if ( $same !== null && $same['shown'] ) {
+                $html .= '<section class="ai4d-similar-section ai4d-similar-same">'
+                       . $this->similar_header_html( (string) ( $settings['similar_same_header_text'] ?? '' ), $settings )
+                       . $this->similar_list_html( $same['rows'], false ) . '</section>';
             }
-
-            $header_text = (string) ( $settings['similar_header_text'] ?? '' );
-            $header      = '';
-            if ( $header_text !== '' ) {
-                $disclosure = (string) ( $settings['display_ai_disclosure_text'] ?? '' );
-                $header     = '<h3 class="ai4d-topics-header">' . esc_html( $header_text )
-                    . ( $disclosure !== '' ? ' <span class="ai4d-topics-ai-disclosure">' . esc_html( $disclosure ) . '</span>' : '' )
-                    . '</h3>';
+            if ( $other !== null && $other['shown'] ) {
+                $html .= '<section class="ai4d-similar-section ai4d-similar-other">'
+                       . $this->similar_header_html( (string) ( $settings['similar_header_text'] ?? '' ), $settings )
+                       . $this->similar_list_html( $other['rows'], true ) . '</section>';
             }
-
-            return '<div class="ai4d-similar-block">' . $header
-                 . '<ul class="ai4d-similar-list">' . implode( '', $items ) . '</ul></div>';
+            return $html === '' ? '' : '<div class="ai4d-similar-block">' . $html . '</div>';
         } catch ( \Throwable $e ) {
             $this->log_render_error( (int) $post->ID, 'similar render exception: ' . $e->getMessage() );
             return '';
@@ -422,15 +410,196 @@ class AI4D_Topics_Renderer {
     }
 
     /**
+     * Both similar-articles sections as the page would show them, from post
+     * meta only. Ignores similar_show and send_groups ('shown' means "would be
+     * shown if the block were on"); the page checks those first, the admin
+     * metabox calls this whatever they are. With $all false a section stops
+     * once its cap is filled; with $all true every row is evaluated and rows
+     * past the cap get 'over_count'. Never throws (both sections null then).
+     *
+     * @return array{two: bool, same: ?array, other: ?array}
+     */
+    public static function similar_sections( WP_Post $post, array $settings, bool $all = false ): array {
+        $result = array( 'two' => ! empty( $settings['similar_same_show'] ), 'same' => null, 'other' => null );
+        try {
+            $stored = AI4D_Topics_Suggestions::get( $post->ID );
+            if ( $stored === null ) {
+                return $result;
+            }
+            $current  = (string) get_post_meta( $post->ID, '_ai4d_group', true );
+            $standard = ! empty( $stored['source_standard_clause'] );
+
+            $same_ids = array();
+            if ( is_array( $stored['same'] ?? null ) ) {
+                $same      = $stored['same'];
+                $threshold = self::similar_threshold( $same );
+                $note      = null;
+                if ( ! $result['two'] ) {
+                    $note = 'switch_off';
+                } elseif ( $standard ) {
+                    $note = 'standard_clause';
+                } elseif ( $threshold === null ) {
+                    $note = 'no_threshold';
+                } elseif ( $current === '' || ! is_scalar( $same['group'] ?? null ) || (string) $same['group'] !== $current ) {
+                    $note = 'group_changed';
+                }
+                $neighbours = array_map( 'intval', array_filter( (array) ( $same['neighbours'] ?? array() ), 'is_numeric' ) );
+
+                $rows = self::similar_rows(
+                    $same['items'] ?? null,
+                    AI4D_Topics_Settings::similar_limit( $settings, 'same' ),
+                    $note === null || $all,
+                    $all,
+                    function ( $item, $other ) use ( $post, $current, $settings, $neighbours ) {
+                        if ( self::similar_item_hidden( $other, $post->ID, $current, $settings, true )
+                            || (string) get_post_meta( $other->ID, '_ai4d_group', true ) !== $current ) {
+                            return 'hidden';
+                        }
+                        return in_array( $other->ID, $neighbours, true ) ? 'neighbour' : null;
+                    }
+                );
+                $result['same'] = self::similar_section( $rows, $note, $threshold );
+                if ( $result['same']['shown'] ) {
+                    foreach ( $result['same']['rows'] as $row ) {
+                        if ( $row['shown'] ) {
+                            $same_ids[] = $row['post']->ID;
+                        }
+                    }
+                }
+            }
+
+            $threshold = self::similar_threshold( $stored );
+            $note      = $standard ? 'standard_clause' : ( $threshold === null ? 'no_threshold' : null );
+            $groups    = array();
+            $rows      = self::similar_rows(
+                $stored['items'] ?? null,
+                AI4D_Topics_Settings::similar_limit( $settings, 'other' ),
+                $note === null || $all,
+                $all,
+                function ( $item, $other ) use ( $post, $current, $settings, $same_ids, &$groups ) {
+                    // Checked first: a same item's live group is the current
+                    // one, so similar_item_hidden() would call it 'hidden'.
+                    if ( in_array( $other->ID, $same_ids, true ) ) {
+                        return 'duplicate';
+                    }
+                    if ( self::similar_item_hidden( $other, $post->ID, $current, $settings ) ) {
+                        return 'hidden';
+                    }
+                    if ( AI4D_Topics_Settings::has_excluded_prefix( (string) $other->post_title, $settings ) ) {
+                        return 'prefix';
+                    }
+                    $group = $item['group'] ?? null;
+                    if ( is_scalar( $group ) && isset( $groups[ (string) $group ] ) ) {
+                        return 'per_consultation';
+                    }
+                    return null;
+                },
+                function ( $item ) use ( &$groups ) {
+                    // One per consultation: only a shown item claims its group.
+                    $group = $item['group'] ?? null;
+                    if ( is_scalar( $group ) && (string) $group !== '' ) {
+                        $groups[ (string) $group ] = true;
+                    }
+                }
+            );
+            $result['other'] = self::similar_section( $rows, $note, $threshold );
+            return $result;
+        } catch ( \Throwable $e ) {
+            self::log_render_error( (int) $post->ID, 'similar sections exception: ' . $e->getMessage() );
+            return array( 'two' => $result['two'], 'same' => null, 'other' => null );
+        }
+    }
+
+    /** A stored threshold as a float, or null when missing or not a number. */
+    private static function similar_threshold( array $part ): ?float {
+        $t = $part['threshold'] ?? null;
+        return is_numeric( $t ) ? (float) $t : null;
+    }
+
+    /**
+     * Rows for one section, in stored order. $filter( $item, WP_Post ) returns a
+     * reason or null; an item without a usable ID, or whose post is gone, is
+     * 'hidden'. $on_shown( $item ) runs for each shown row. Rows past the cap:
+     * not evaluated ($all false), or 'over_count' when no filter applies.
+     * $evaluate false (a noted section on the page) returns no rows.
+     */
+    private static function similar_rows( $items, int $limit, bool $evaluate, bool $all, callable $filter, ?callable $on_shown = null ): array {
+        $rows = array();
+        if ( ! $evaluate || ! is_array( $items ) ) {
+            return $rows;
+        }
+        $shown = 0;
+        foreach ( $items as $item ) {
+            if ( ! is_array( $item ) ) {
+                continue;
+            }
+            if ( ! $all && $shown >= $limit ) {
+                break;
+            }
+            $id     = isset( $item['id'] ) && is_numeric( $item['id'] ) ? (int) $item['id'] : 0;
+            $other  = $id > 0 ? get_post( $id ) : null;
+            $other  = $other instanceof WP_Post ? $other : null;
+            $reason = $other === null ? 'hidden' : $filter( $item, $other );
+            if ( $reason === null && $shown >= $limit ) {
+                $reason = 'over_count';
+            }
+            if ( $reason === null ) {
+                $shown++;
+                if ( $on_shown !== null ) {
+                    $on_shown( $item );
+                }
+            }
+            $rows[] = array( 'item' => $item, 'post' => $other, 'reason' => $reason, 'shown' => $reason === null );
+        }
+        return $rows;
+    }
+
+    /** A section from its rows: shown when it has no note and a shown row. */
+    private static function similar_section( array $rows, ?string $note, ?float $threshold ): array {
+        $any = false;
+        foreach ( $rows as $i => $row ) {
+            if ( $note !== null ) {
+                $rows[ $i ]['shown'] = false;
+            } elseif ( $row['shown'] ) {
+                $any = true;
+            }
+        }
+        return array( 'shown' => $note === null && $any, 'note' => $note, 'threshold' => $threshold, 'rows' => $rows );
+    }
+
+    /** A similar-articles heading with the AI disclosure; '' for empty text. */
+    private function similar_header_html( string $header_text, array $settings ): string {
+        if ( $header_text === '' ) {
+            return '';
+        }
+        $disclosure = (string) ( $settings['display_ai_disclosure_text'] ?? '' );
+        return '<h3 class="ai4d-topics-header">' . esc_html( $header_text )
+            . ( $disclosure !== '' ? ' <span class="ai4d-topics-ai-disclosure">' . esc_html( $disclosure ) . '</span>' : '' )
+            . '</h3>';
+    }
+
+    /** The list of a section's shown rows. */
+    private function similar_list_html( array $rows, bool $with_consultation ): string {
+        $items = '';
+        foreach ( $rows as $row ) {
+            if ( $row['shown'] ) {
+                $items .= $this->similar_item_html( $row['post'], $with_consultation ? ( $row['item']['group'] ?? null ) : null );
+            }
+        }
+        return '<ul class="ai4d-similar-list">' . $items . '</ul>';
+    }
+
+    /**
      * Whether the page would leave this suggestion out: the item is the current
      * article, or is gone, unpublished, password-protected, of an unprocessed
      * type, empty, a skip title, or now in the current article's consultation
-     * (the toolkit's stored group can be stale; the live one decides).
-     * Shared with the admin metabox. Never throws.
+     * (the toolkit's stored group can be stale; the live one decides). The
+     * same-consultation section passes $allow_same_group true to keep that last
+     * rule off. Shared with the admin metabox. Never throws.
      *
      * @param WP_Post|null|mixed $other
      */
-    public static function similar_item_hidden( $other, int $current_id, string $current_group, array $settings ): bool {
+    public static function similar_item_hidden( $other, int $current_id, string $current_group, array $settings, bool $allow_same_group = false ): bool {
         try {
             if ( ! $other instanceof WP_Post || $other->ID === $current_id
                 || $other->post_status !== 'publish'
@@ -441,7 +610,8 @@ class AI4D_Topics_Renderer {
                 || AI4D_Topics_Settings::is_skip_title( (string) $other->post_title, $settings ) ) {
                 return true;
             }
-            return $current_group !== ''
+            return ! $allow_same_group
+                && $current_group !== ''
                 && (string) get_post_meta( $other->ID, '_ai4d_group', true ) === $current_group;
         } catch ( \Throwable $e ) {
             return true;

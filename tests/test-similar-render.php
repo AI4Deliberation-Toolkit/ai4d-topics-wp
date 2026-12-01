@@ -72,14 +72,416 @@ class Test_Similar_Render extends AI4D_Topics_Test_Case {
         ) );
     }
 
-    private function store( int $post_id, array $items, $threshold = 0.5 ): void {
-        update_post_meta( $post_id, '_ai4d_similar', wp_json_encode( array(
+    private function store( int $post_id, array $items, $threshold = 0.5, ?array $same = null ): void {
+        $value = array(
             'fetched_at'             => time(),
             'profile'                => 'p',
             'threshold'              => $threshold,
             'source_standard_clause' => null,
             'items'                  => $items,
-        ) ) );
+        );
+        if ( $same !== null ) {
+            $value['same'] = $same;
+        }
+        update_post_meta( $post_id, '_ai4d_similar', wp_json_encode( $value ) );
+    }
+
+    /** A stored "same" part: $items are post IDs, all in $group. */
+    private function same( $group, array $ids, array $neighbours = array(), $threshold = 0.6 ): array {
+        $items = array();
+        foreach ( $ids as $id ) {
+            $items[] = array( 'id' => $id, 'score' => 0.8, 'group' => (string) $group );
+        }
+        return array(
+            'fetched_at' => time(),
+            'group'      => (string) $group,
+            'threshold'  => $threshold,
+            'items'      => $items,
+            'neighbours' => $neighbours,
+        );
+    }
+
+    /** An article in consultation $group (live _ai4d_group set). */
+    private function grouped( $group, string $title, array $args = array() ): int {
+        $id = $this->article( array_merge( array( 'post_title' => $title ), $args ) );
+        update_post_meta( $id, '_ai4d_group', (string) $group );
+        return $id;
+    }
+
+    private function li( int $id, $group = null ): string {
+        $html = '<li class="ai4d-similar-item"><a href="' . esc_url( get_permalink( $id ) ) . '">'
+              . esc_html( get_the_title( $id ) ) . '</a>';
+        if ( $group !== null ) {
+            $html .= '<span class="ai4d-similar-consultation">Διαβούλευση: ' . esc_html( get_the_title( $group ) ) . '</span>';
+        }
+        return $html . '</li>';
+    }
+
+    // ----- pins (written first, passed on 0.2.1 code) -----
+
+    public function test_switch_off_markup_unchanged() {
+        $c1   = $this->consultation( 'Διαβούλευση ΕΝΑ' );
+        $c2   = $this->consultation( 'Διαβούλευση ΔΥΟ' );
+        $c3   = $this->consultation( 'Διαβούλευση ΤΡΙΑ' );
+        $main = $this->grouped( $c3, 'MAIN' );
+        $a    = $this->grouped( $c1, 'Άρθρο Α' );
+        $b    = $this->grouped( $c2, 'Άρθρο Β' );
+        $sib  = $this->grouped( $c3, 'Άρθρο ίδιας' );
+        $this->store( $main, array( $this->item( $a, $c1 ), $this->item( $b, $c2 ) ) );
+        $expected = '<div class="ai4d-similar-block">'
+            . '<h3 class="ai4d-topics-header">Σχετικά άρθρα από άλλες διαβουλεύσεις <span class="ai4d-topics-ai-disclosure">AI-generated</span></h3>'
+            . '<ul class="ai4d-similar-list">'
+            . '<li class="ai4d-similar-item"><a href="' . esc_url( get_permalink( $a ) ) . '">Άρθρο Α</a>'
+            . '<span class="ai4d-similar-consultation">Διαβούλευση: Διαβούλευση ΕΝΑ</span></li>'
+            . '<li class="ai4d-similar-item"><a href="' . esc_url( get_permalink( $b ) ) . '">Άρθρο Β</a>'
+            . '<span class="ai4d-similar-consultation">Διαβούλευση: Διαβούλευση ΔΥΟ</span></li>'
+            . '</ul></div>';
+        $this->assertSame( $expected, $this->render_similar( $main ) );
+
+        // A stored "same" part changes nothing while the switch is off.
+        $this->store( $main, array( $this->item( $a, $c1 ), $this->item( $b, $c2 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        $this->assertSame( $expected, $this->render_similar( $main ) );
+    }
+
+    public function test_upgrade_nothing_rendered() {
+        $this->settings( array( 'similar_show' => false, 'similar_same_show' => true ) );
+        $c1   = $this->consultation( 'Διαβούλευση ΕΝΑ' );
+        $c3   = $this->consultation( 'Διαβούλευση ΤΡΙΑ' );
+        $main = $this->grouped( $c3, 'MAIN' );
+        $a    = $this->grouped( $c1, 'Άρθρο Α' );
+        $sib  = $this->grouped( $c3, 'Άρθρο ίδιας' );
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        $this->requested = array();
+        $this->assertSame( '', $this->render_similar( $main ) );
+        $this->enter_main_loop( $main );
+        $out = ( new AI4D_Topics_Renderer() )->filter_content( '<p>x</p>' );
+        $this->assertSame( '<p>x</p>', $out );
+        $this->assertSame( array(), $this->requested );
+    }
+
+    // ----- two sections (similar_same_show on) -----
+
+    /** The inner HTML of one section ('same' | 'other'), or '' when absent. */
+    private function section( string $html, string $which ): string {
+        $start = strpos( $html, '<section class="ai4d-similar-section ai4d-similar-' . $which . '">' );
+        if ( $start === false ) {
+            return '';
+        }
+        $end = strpos( $html, '</section>', $start );
+        return substr( $html, $start, $end - $start );
+    }
+
+    private function titles_in( string $html ): array {
+        preg_match_all( '#<a href="[^"]*">([^<]*)</a>#u', $html, $m );
+        return $m[1];
+    }
+
+    /** Main article in c3 with one sibling (same) and one other-consultation item. */
+    private function two_section_fixture(): array {
+        $c1   = $this->consultation( 'Διαβούλευση ΕΝΑ' );
+        $c3   = $this->consultation( 'Διαβούλευση ΤΡΙΑ' );
+        $main = $this->grouped( $c3, 'MAIN' );
+        $a    = $this->grouped( $c1, 'Άρθρο Α' );
+        $sib  = $this->grouped( $c3, 'Άρθρο ίδιας' );
+        return array( $c1, $c3, $main, $a, $sib );
+    }
+
+    public function test_two_sections_order_and_markup() {
+        $this->settings( array( 'similar_same_show' => true ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        $disclosure = ' <span class="ai4d-topics-ai-disclosure">AI-generated</span></h3>';
+        $expected = '<div class="ai4d-similar-block">'
+            . '<section class="ai4d-similar-section ai4d-similar-same">'
+            . '<h3 class="ai4d-topics-header">Σχετικά άρθρα από την ίδια διαβούλευση' . $disclosure
+            . '<ul class="ai4d-similar-list">' . $this->li( $sib ) . '</ul></section>'
+            . '<section class="ai4d-similar-section ai4d-similar-other">'
+            . '<h3 class="ai4d-topics-header">Σχετικά άρθρα από άλλες διαβουλεύσεις' . $disclosure
+            . '<ul class="ai4d-similar-list">' . $this->li( $a, $c1 ) . '</ul></section>'
+            . '</div>';
+        $html = $this->render_similar( $main );
+        $this->assertSame( $expected, $html );
+        $this->assertStringNotContainsString( 'ai4d-similar-consultation', $this->section( $html, 'same' ) );
+    }
+
+    public function test_same_hidden_when_group_changed() {
+        $this->settings( array( 'similar_same_show' => true ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $c4 = $this->consultation( 'Διαβούλευση ΤΕΣΣΕΡΑ' );
+        update_post_meta( $main, '_ai4d_group', (string) $c4 );
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        $html = $this->render_similar( $main );
+        $this->assertSame( '', $this->section( $html, 'same' ) );
+        $this->assertStringContainsString( 'Άρθρο Α', $this->section( $html, 'other' ) );
+        $this->assertStringNotContainsString( 'Άρθρο ίδιας', $html );
+
+        delete_post_meta( $main, '_ai4d_group' );
+        $html = $this->render_similar( $main );
+        $this->assertSame( '', $this->section( $html, 'same' ) );
+        $this->assertNotSame( '', $this->section( $html, 'other' ) );
+    }
+
+    public function test_same_item_moved_consultation_skipped() {
+        $this->settings( array( 'similar_same_show' => true ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $moved = $this->grouped( $c1, 'MOVED AWAY' );
+        $this->store( $main, array(), 0.5, $this->same( $c3, array( $moved, $sib ) ) );
+        $same = $this->section( $this->render_similar( $main ), 'same' );
+        $this->assertSame( array( 'Άρθρο ίδιας' ), $this->titles_in( $same ) );
+    }
+
+    public function test_neighbours_skipped() {
+        $this->settings( array( 'similar_same_show' => true ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $next = $this->grouped( $c3, 'NEXT ONE' );
+        $prev = $this->grouped( $c3, 'PREV ONE' );
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5,
+            $this->same( $c3, array( $next, $sib, $prev ), array( $prev, $next ) ) );
+        $same = $this->section( $this->render_similar( $main ), 'same' );
+        $this->assertSame( array( 'Άρθρο ίδιας' ), $this->titles_in( $same ) );
+    }
+
+    public function test_only_match_is_neighbour() {
+        $this->settings( array( 'similar_same_show' => true ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ), array( $sib ) ) );
+        $html = $this->render_similar( $main );
+        $this->assertSame( '', $this->section( $html, 'same' ) );
+        $this->assertSame( array( 'Άρθρο Α' ), $this->titles_in( $this->section( $html, 'other' ) ) );
+        $this->assertStringStartsWith( '<div class="ai4d-similar-block"><section class="ai4d-similar-section ai4d-similar-other">', $html );
+    }
+
+    public function test_same_count_default_and_set() {
+        $c3   = $this->consultation( 'Διαβούλευση ΤΡΙΑ' );
+        $main = $this->grouped( $c3, 'MAIN' );
+        $ids  = array();
+        for ( $i = 1; $i <= 4; $i++ ) {
+            $ids[] = $this->grouped( $c3, 'SIB ' . $i );
+        }
+        $this->store( $main, array(), 0.5, $this->same( $c3, $ids ) );
+
+        $this->settings( array( 'similar_same_show' => true, 'similar_same_count' => '' ) );
+        $this->assertSame( array( 'SIB 1', 'SIB 2' ), $this->titles_in( $this->section( $this->render_similar( $main ), 'same' ) ) );
+
+        $this->settings( array( 'similar_same_show' => true, 'similar_same_count' => '3' ) );
+        $this->assertSame( array( 'SIB 1', 'SIB 2', 'SIB 3' ), $this->titles_in( $this->section( $this->render_similar( $main ), 'same' ) ) );
+    }
+
+    public function test_other_count_default() {
+        $this->settings( array( 'similar_same_show' => true, 'similar_count' => '' ) );
+        $main  = $this->article();
+        $items = array();
+        for ( $i = 0; $i < 5; $i++ ) {
+            $items[] = $this->item( $this->article() );
+        }
+        $this->store( $main, $items );
+        $this->assertSame( 3, substr_count( $this->section( $this->render_similar( $main ), 'other' ), '<li' ) );
+    }
+
+    public function test_per_consultation_after_filters() {
+        $g1   = $this->consultation( 'G1' );
+        $g2   = $this->consultation( 'G2' );
+        $main = $this->article( array( 'post_title' => 'MAIN' ) );
+        $a    = $this->grouped( $g1, 'ΜΕΡΟΣ Ζ’' );
+        $b    = $this->grouped( $g1, 'b' );
+        $b2   = $this->grouped( $g1, 'b2' );
+        $c    = $this->grouped( $g2, 'c' );
+        $d    = $this->article( array( 'post_title' => 'd' ) );
+        $e    = $this->article( array( 'post_title' => 'e' ) );
+        $this->store( $main, array(
+            $this->item( $a, $g1 ), $this->item( $b, $g1 ), $this->item( $b2, $g1 ),
+            $this->item( $c, $g2 ), $this->item( $d ), $this->item( $e ),
+        ) );
+        // Plan decision 5: the same rules apply with the same-consultation switch off.
+        foreach ( array( false, true ) as $two ) {
+            $this->settings( array(
+                'similar_same_show'        => $two,
+                'similar_count'            => 5,
+                'similar_exclude_prefixes' => array( 'ΜΕΡΟΣ' ),
+            ) );
+            $html = $this->render_similar( $main );
+            $this->assertSame( array( 'b', 'c', 'd', 'e' ), $this->titles_in( $html ), $two ? 'switch on' : 'switch off' );
+            $this->assertSame( $two, strpos( $html, '<section' ) !== false );
+        }
+    }
+
+    public function test_prefix_only_in_other() {
+        $this->settings( array( 'similar_same_show' => true, 'similar_exclude_prefixes' => array( 'ΜΕΡΟΣ' ) ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $part = $this->grouped( $c3, 'ΜΕΡΟΣ Α' );
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $part ) ) );
+        $this->assertSame( array( 'ΜΕΡΟΣ Α' ), $this->titles_in( $this->section( $this->render_similar( $main ), 'same' ) ) );
+    }
+
+    public function test_duplicate_shown_once() {
+        $this->settings( array( 'similar_same_show' => true, 'similar_count' => 1 ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        // The other list's stored group for X is stale (c1); its live group is c3.
+        $this->store( $main, array( $this->item( $sib, $c1 ), $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        $html = $this->render_similar( $main );
+        $this->assertSame( array( 'Άρθρο ίδιας' ), $this->titles_in( $this->section( $html, 'same' ) ) );
+        $this->assertSame( array( 'Άρθρο Α' ), $this->titles_in( $this->section( $html, 'other' ) ) );
+        $this->assertSame( 1, substr_count( $html, esc_url( get_permalink( $sib ) ) . '"' ) );
+
+        $s = AI4D_Topics_Renderer::similar_sections( get_post( $main ), AI4D_Topics_Settings::get_all(), true );
+        $this->assertSame( 'duplicate', $s['other']['rows'][0]['reason'] );
+        $this->assertFalse( $s['other']['rows'][0]['shown'] );
+        $this->assertNull( $s['other']['rows'][1]['reason'] );
+        $this->assertTrue( $s['other']['rows'][1]['shown'] );
+    }
+
+    public function test_sections_ignore_show_switch() {
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        foreach ( array( array( 'similar_show' => false ), array( 'send_groups' => false ) ) as $off ) {
+            $this->settings( array_merge( array( 'similar_same_show' => true ), $off ) );
+            $this->assertSame( '', $this->render_similar( $main ) );
+            $s = AI4D_Topics_Renderer::similar_sections( get_post( $main ), AI4D_Topics_Settings::get_all() );
+            $this->assertTrue( $s['two'] );
+            $this->assertTrue( $s['same']['shown'] );
+            $this->assertTrue( $s['other']['shown'] );
+            $this->assertSame( $sib, $s['same']['rows'][0]['post']->ID );
+        }
+    }
+
+    public function test_thresholds_per_section() {
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $this->store( $main, array( $this->item( $a, $c1 ) ), null, $this->same( $c3, array( $sib ), array(), 0.6 ) );
+
+        $this->settings( array( 'similar_same_show' => true ) );
+        $html = $this->render_similar( $main );
+        $this->assertSame( array( 'Άρθρο ίδιας' ), $this->titles_in( $this->section( $html, 'same' ) ) );
+        $this->assertSame( '', $this->section( $html, 'other' ) );
+        $this->assertStringNotContainsString( 'Άρθρο Α', $html );
+
+        $this->settings( array( 'similar_same_show' => false ) );
+        $this->assertSame( '', $this->render_similar( $main ) );
+
+        // And the other way round: no same threshold hides only the same section.
+        $this->settings( array( 'similar_same_show' => true ) );
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ), array(), null ) );
+        $html = $this->render_similar( $main );
+        $this->assertSame( '', $this->section( $html, 'same' ) );
+        $this->assertSame( array( 'Άρθρο Α' ), $this->titles_in( $this->section( $html, 'other' ) ) );
+    }
+
+    public function test_old_value_without_same() {
+        $this->settings( array( 'similar_same_show' => true, 'similar_count' => 3 ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $this->store( $main, array( $this->item( $a, $c1 ) ) );
+        $html = $this->render_similar( $main );
+        $this->assertSame(
+            '<div class="ai4d-similar-block"><section class="ai4d-similar-section ai4d-similar-other">'
+            . '<h3 class="ai4d-topics-header">Σχετικά άρθρα από άλλες διαβουλεύσεις <span class="ai4d-topics-ai-disclosure">AI-generated</span></h3>'
+            . '<ul class="ai4d-similar-list">' . $this->li( $a, $c1 ) . '</ul></section></div>',
+            $html
+        );
+        $s = AI4D_Topics_Renderer::similar_sections( get_post( $main ), AI4D_Topics_Settings::get_all() );
+        $this->assertNull( $s['same'] );
+    }
+
+    public function test_empty_same_heading() {
+        $this->settings( array( 'similar_same_show' => true, 'similar_same_header_text' => '' ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $this->store( $main, array( $this->item( $a, $c1 ) ), 0.5, $this->same( $c3, array( $sib ) ) );
+        $html = $this->render_similar( $main );
+        $this->assertStringStartsWith( '<section class="ai4d-similar-section ai4d-similar-same"><ul class="ai4d-similar-list">', $this->section( $html, 'same' ) );
+        $this->assertStringContainsString( '<h3', $this->section( $html, 'other' ) );
+    }
+
+    public function test_same_escaping() {
+        global $wpdb;
+        $this->settings( array( 'similar_same_show' => true, 'similar_same_header_text' => 'H <script>alert(2)</script>' ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $wpdb->update( $wpdb->posts, array( 'post_title' => 'T <script>alert(1)</script>' ), array( 'ID' => $sib ) );
+        clean_post_cache( $sib );
+        $this->store( $main, array(), 0.5, $this->same( $c3, array( $sib ) ) );
+        $html = $this->render_similar( $main );
+        $this->assertStringContainsString( 'ai4d-similar-same', $html );
+        $this->assertStringNotContainsString( '<script>', $html );
+        $this->assertStringContainsString( '&lt;script&gt;', $html );
+    }
+
+    public function test_item_without_id_never_rendered_or_counted() {
+        $this->settings( array( 'similar_same_show' => true, 'similar_same_count' => 1, 'similar_count' => 1 ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $same = $this->same( $c3, array( 0, $sib ) );
+        $this->store( $main, array( array( 'id' => 0, 'score' => 0.9, 'group' => null ), array( 'score' => 0.9 ), $this->item( $a, $c1 ) ), 0.5, $same );
+        $html = $this->render_similar( $main );
+        $this->assertSame( array( 'Άρθρο ίδιας' ), $this->titles_in( $this->section( $html, 'same' ) ) );
+        $this->assertSame( array( 'Άρθρο Α' ), $this->titles_in( $this->section( $html, 'other' ) ) );
+
+        $s = AI4D_Topics_Renderer::similar_sections( get_post( $main ), AI4D_Topics_Settings::get_all(), true );
+        $this->assertSame( 'hidden', $s['same']['rows'][0]['reason'] );
+        $this->assertNull( $s['same']['rows'][0]['post'] );
+        $this->assertSame( 'hidden', $s['other']['rows'][0]['reason'] );
+        $this->assertSame( 'hidden', $s['other']['rows'][1]['reason'] );
+    }
+
+    public function test_sections_reasons_and_notes_for_metabox() {
+        $this->settings( array(
+            'similar_same_show'        => true,
+            'similar_same_count'       => 1,
+            'similar_count'            => 2,
+            'similar_exclude_prefixes' => array( 'ΜΕΡΟΣ' ),
+        ) );
+        list( $c1, $c3, $main, $a, $sib ) = $this->two_section_fixture();
+        $nb    = $this->grouped( $c3, 'NEIGHBOUR' );
+        $sib2  = $this->grouped( $c3, 'SIB 2' );
+        $part  = $this->grouped( $c1, 'ΜΕΡΟΣ Β' );
+        $a2    = $this->grouped( $c1, 'Άρθρο Α2' );
+        $u1    = $this->article( array( 'post_title' => 'U1' ) );
+        $u2    = $this->article( array( 'post_title' => 'U2' ) );
+        $draft = $this->article( array( 'post_status' => 'draft' ) );
+        $this->store( $main, array(
+            $this->item( $part, $c1 ), $this->item( $a, $c1 ), $this->item( $draft ),
+            $this->item( $a2, $c1 ), $this->item( $u1 ), $this->item( $u2 ),
+        ), 0.5, $this->same( $c3, array( $nb, $sib, $sib2 ), array( $nb ) ) );
+        $settings = AI4D_Topics_Settings::get_all();
+
+        $s = AI4D_Topics_Renderer::similar_sections( get_post( $main ), $settings, true );
+        $reasons = function ( array $section ) {
+            return array_map( function ( $r ) { return $r['reason']; }, $section['rows'] );
+        };
+        $this->assertSame( array( 'neighbour', null, 'over_count' ), $reasons( $s['same'] ) );
+        $this->assertSame( array( 'prefix', null, 'hidden', 'per_consultation', null, 'over_count' ), $reasons( $s['other'] ) );
+        $this->assertNull( $s['same']['note'] );
+        $this->assertSame( 0.6, $s['same']['threshold'] );
+        $this->assertSame( 0.5, $s['other']['threshold'] );
+
+        // The page stops once each cap is filled.
+        $page = AI4D_Topics_Renderer::similar_sections( get_post( $main ), $settings );
+        $this->assertCount( 2, $page['same']['rows'] );
+        $this->assertCount( 5, $page['other']['rows'] );
+
+        // Notes.
+        $off = AI4D_Topics_Renderer::similar_sections( get_post( $main ), array_merge( $settings, array( 'similar_same_show' => false ) ), true );
+        $this->assertSame( 'switch_off', $off['same']['note'] );
+        $this->assertFalse( $off['same']['shown'] );
+        $this->assertNull( $off['other']['note'] );
+        $this->assertFalse( $off['same']['rows'][1]['shown'] );
+
+        update_post_meta( $main, '_ai4d_group', 'elsewhere' );
+        $moved = AI4D_Topics_Renderer::similar_sections( get_post( $main ), $settings, true );
+        $this->assertSame( 'group_changed', $moved['same']['note'] );
+        update_post_meta( $main, '_ai4d_group', (string) $c3 );
+
+        $stored = AI4D_Topics_Suggestions::get( $main );
+        $stored['source_standard_clause'] = true;
+        update_post_meta( $main, '_ai4d_similar', wp_json_encode( $stored ) );
+        $std = AI4D_Topics_Renderer::similar_sections( get_post( $main ), $settings, true );
+        $this->assertSame( 'standard_clause', $std['same']['note'] );
+        $this->assertSame( 'standard_clause', $std['other']['note'] );
+        $this->assertFalse( $std['other']['shown'] );
+
+        $this->store( $main, array( $this->item( $a, $c1 ) ), null );
+        $none = AI4D_Topics_Renderer::similar_sections( get_post( $main ), $settings, true );
+        $this->assertSame( 'no_threshold', $none['other']['note'] );
+        $this->assertNull( $none['same'] );
+
+        delete_post_meta( $main, '_ai4d_similar' );
+        $empty = AI4D_Topics_Renderer::similar_sections( get_post( $main ), $settings, true );
+        $this->assertSame( array( 'two' => true, 'same' => null, 'other' => null ), $empty );
     }
 
     private function item( int $id, $group = null ): array {
