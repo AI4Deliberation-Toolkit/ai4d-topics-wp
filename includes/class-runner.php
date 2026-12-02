@@ -201,6 +201,8 @@ class AI4D_Topics_Runner {
             }
             $settings = AI4D_Topics_Settings::get_all();
             $parent   = (int) ( $settings['consultation_parent_page'] ?? 0 );
+            // Since WordPress 6.3 unsynced patterns are stored as wp_block too,
+            // so saving one also schedules a (harmless, empty) pass.
             $accept   = $post->post_type === 'wp_block'
                 || ( $parent > 0 && (
                     ( $post->post_type === 'page' && (int) $post->post_parent === $parent )
