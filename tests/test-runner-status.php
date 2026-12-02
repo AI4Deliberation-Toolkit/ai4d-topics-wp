@@ -152,6 +152,101 @@ class Test_Runner_Status extends AI4D_Topics_Test_Case {
         $this->assertStringContainsString( 'ai4d_topics_retry_failed', $out );
     }
 
+    private function status_page( string $status = 'publish' ): int {
+        return (int) $this->factory->post->create( array( 'post_type' => 'page', 'post_status' => $status, 'post_title' => 'Status Parent' ) );
+    }
+
+    private const MISSING_WORDING    = 'is missing: no consultations come from it; pick another page or None in the settings.';
+    private const UNPUBLISHED_WORDING = 'is not published: its child pages are still read; pick another page or None in the settings.';
+    private const IGNORED_WORDING    = 'Consultation parent page is ignored: pages are processed as articles.';
+
+    public function test_consultation_kinds() {
+        $parent = $this->status_page();
+        $this->settings( array( 'consultation_parent_page' => $parent ) );
+        $tag  = (int) $this->factory->tag->create( array( 'name' => 'kinds-tag' ) );
+        $post = $this->consultation( 'Tagged One', $this->loop_markup( $tag ) );
+        $page = (int) $this->factory->post->create( array(
+            'post_type' => 'page', 'post_status' => 'publish', 'post_parent' => $parent,
+            'post_title' => 'Child Consultation', 'post_content' => $this->loop_markup( $tag ),
+        ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertMatchesRegularExpression( '#<td[^>]*>' . $post . '</td>\s*<td[^>]*>Tagged One</td>\s*<td[^>]*>Query Loop</td>#', $out );
+        $this->assertMatchesRegularExpression( '#<td[^>]*>' . $page . '</td>\s*<td[^>]*>Child Consultation</td>\s*<td[^>]*>Query Loop \(page\)</td>#', $out );
+    }
+
+    public function test_parent_page_warnings() {
+        $this->settings( array( 'consultation_parent_page' => 999999 ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringContainsString( 'Consultation parent page #999999 ' . self::MISSING_WORDING, $out );
+        $this->assertStringNotContainsString( self::UNPUBLISHED_WORDING, $out );
+
+        // A post (not a page): stored directly with update_option, which bypasses sanitize().
+        $post = (int) $this->factory->post->create();
+        $this->settings( array( 'consultation_parent_page' => $post ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringContainsString( 'Consultation parent page #' . $post . ' ' . self::MISSING_WORDING, $out );
+        $this->assertStringNotContainsString( self::UNPUBLISHED_WORDING, $out );
+
+        $draft = $this->status_page( 'draft' );
+        $this->settings( array( 'consultation_parent_page' => $draft ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringContainsString( 'Consultation parent page #' . $draft . ' ' . self::UNPUBLISHED_WORDING, $out );
+        $this->assertStringNotContainsString( self::MISSING_WORDING, $out );
+
+        $pub = $this->status_page();
+        $this->settings( array( 'consultation_parent_page' => $pub ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringNotContainsString( self::MISSING_WORDING, $out );
+        $this->assertStringNotContainsString( self::UNPUBLISHED_WORDING, $out );
+        $this->assertStringNotContainsString( self::IGNORED_WORDING, $out );
+    }
+
+    public function test_parent_page_ignored_notice() {
+        $pub = $this->status_page();
+        $this->settings( array( 'post_type' => 'page', 'consultation_parent_page' => $pub ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringContainsString( self::IGNORED_WORDING, $out );
+        $this->assertStringNotContainsString( self::MISSING_WORDING, $out );
+        $this->assertStringNotContainsString( self::UNPUBLISHED_WORDING, $out );
+
+        $this->settings( array( 'post_type' => 'page', 'consultation_parent_page' => 999999 ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringContainsString( self::IGNORED_WORDING, $out );
+        $this->assertStringContainsString( 'Consultation parent page #999999 ' . self::MISSING_WORDING, $out );
+
+        $this->settings( array( 'post_type' => 'page', 'consultation_parent_page' => 0 ) );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringNotContainsString( self::IGNORED_WORDING, $out );
+        $this->assertStringNotContainsString( 'Consultation parent page', $out );
+    }
+
+    public function test_parent_force_deleted_shows_missing() {
+        $parent = $this->status_page();
+        $tag    = (int) $this->factory->tag->create( array( 'name' => 'gone-tag' ) );
+        $child  = (int) $this->factory->post->create( array(
+            'post_type' => 'page', 'post_status' => 'publish', 'post_parent' => $parent,
+            'post_title' => 'Orphaned Child', 'post_content' => $this->loop_markup( $tag ),
+        ) );
+        $this->settings( array( 'consultation_parent_page' => $parent ) );
+        AI4D_Topics_Consultations::reset();
+        $this->assertStringContainsString( 'Orphaned Child', $this->render() );
+
+        wp_delete_post( $parent, true );
+        AI4D_Topics_Consultations::reset();
+        $out = $this->render();
+        $this->assertStringContainsString( 'Consultation parent page #' . $parent . ' ' . self::MISSING_WORDING, $out );
+        $this->assertStringNotContainsString( 'Orphaned Child', $out );
+        $this->assertSame( 0, (int) get_post( $child )->post_parent );
+    }
+
     public function test_systemic_note_absent_without_systemic_level() {
         $this->assertStringNotContainsString( 'possible systemic refusal', $this->render() );
         $this->assertStringContainsString( '0 refused', $this->render() );

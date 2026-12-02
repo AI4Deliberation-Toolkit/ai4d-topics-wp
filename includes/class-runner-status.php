@@ -24,6 +24,11 @@ class AI4D_Topics_Runner_Status {
      */
     const FAILURE_TYPES = array( 'failure', 'warning', 'admin_error', 'bulk_error', 'render_error', 'runner_error' );
 
+    const KINDS = array(
+        'query_loop'      => 'Query Loop',
+        'page_query_loop' => 'Query Loop (page)',
+    );
+
     const WARNINGS = array(
         'no_query_loop'         => 'No usable Query Loop found in the consultation body',
         'unfiltered_query_loop' => 'The Query Loop has no tag or other filter, so it is not used',
@@ -132,13 +137,37 @@ class AI4D_Topics_Runner_Status {
         <?php
     }
 
+    /**
+     * Notices about the configured consultation parent page, from the raw
+     * stored setting: each one independent of the others.
+     *
+     * @return string[]
+     */
+    private static function parent_page_notices(): array {
+        $parent = (int) AI4D_Topics_Settings::get( 'consultation_parent_page' );
+        if ( $parent <= 0 ) {
+            return array();
+        }
+        $notices = array();
+        $post    = get_post( $parent );
+        if ( ! $post || $post->post_type !== 'page' ) {
+            $notices[] = 'Consultation parent page #' . $parent . ' is missing: no consultations come from it; pick another page or None in the settings.';
+        } elseif ( $post->post_status !== 'publish' ) {
+            $notices[] = 'Consultation parent page #' . $parent . ' is not published: its child pages are still read; pick another page or None in the settings.';
+        }
+        if ( in_array( 'page', AI4D_Topics_Settings::processed_types(), true ) ) {
+            $notices[] = 'Consultation parent page is ignored: pages are processed as articles.';
+        }
+        return $notices;
+    }
+
     private static function render_consultations(): void {
         $rows = array();
         foreach ( AI4D_Topics_Consultations::members()['consultations'] as $id => $c ) {
             $rows[] = array(
                 'id'      => (int) $id,
                 'title'   => (string) $c['title'],
-                'kind'    => 'Query Loop',
+                'kind'    => self::KINDS[ $c['kind'] ?? 'query_loop' ] ?? (string) $c['kind'],
                 'members' => count( $c['members'] ),
                 'warning' => $c['warning'] !== null ? ( self::WARNINGS[ $c['warning'] ] ?? (string) $c['warning'] ) : '',
             );
@@ -155,6 +184,9 @@ class AI4D_Topics_Runner_Status {
         }
         ?>
         <h3>Consultations</h3>
+        <?php foreach ( self::parent_page_notices() as $notice ) : ?>
+            <p><?php echo esc_html( $notice ); ?></p>
+        <?php endforeach; ?>
         <?php if ( ! $rows ) : ?>
             <p>None found.</p>
         <?php else : ?>
