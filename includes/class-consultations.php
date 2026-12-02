@@ -70,7 +70,13 @@ class AI4D_Topics_Consultations {
     }
 
     /**
-     * @return array{consultations: array<int, array{title: string, kind: string, members: int[], warning: ?string}>, owner: array<int, int[]>}
+     * Consultations and the articles they list. Two rules: published posts
+     * with the consultation tag (kind 'query_loop'), and published direct
+     * child pages of the consultation parent page (kind 'page_query_loop').
+     * The page part runs after the tagged part and is merged only when it
+     * succeeds, so its failure leaves the tagged part intact.
+     *
+     * @return array{consultations: array<int, array{title: string, kind: 'query_loop'|'page_query_loop', members: int[], warning: ?string}>, owner: array<int, int[]>}
      */
     public static function members(): array {
         if ( self::$memo !== null ) {
@@ -101,22 +107,8 @@ class AI4D_Topics_Consultations {
                 ) );
 
                 foreach ( $ids as $cid ) {
-                    $cid     = (int) $cid;
-                    $post    = get_post( $cid );
-                    $entry   = array(
-                        'title'   => $post ? (string) $post->post_title : '',
-                        'kind'    => 'query_loop',
-                        'members' => array(),
-                        'warning' => null,
-                    );
-                    try {
-                        $result           = self::lookup( $post ? (string) $post->post_content : '', $type );
-                        $entry['members'] = array_values( array_diff( $result['members'], array( $cid ) ) );
-                        $entry['warning'] = $result['warning'];
-                    } catch ( \Throwable $e ) {
-                        $entry['members'] = array();
-                        $entry['warning'] = 'builder_unavailable';
-                    }
+                    $cid                   = (int) $cid;
+                    $entry                 = self::entry( $cid, 'query_loop', $type );
                     $consultations[ $cid ] = $entry;
                     foreach ( $entry['members'] as $member ) {
                         $owner[ $member ][] = $cid;
@@ -127,8 +119,89 @@ class AI4D_Topics_Consultations {
             error_log( 'ai4d-topics: consultation lookup failed: ' . $e->getMessage() );
         }
 
+        try {
+            $settings = AI4D_Topics_Settings::get_all();
+            $type     = (string) $settings['post_type'];
+            $parent   = AI4D_Topics_Settings::consultation_parent( $settings );
+
+            if ( $parent > 0 && $type !== '' && post_type_exists( $type ) ) {
+                $pages          = self::page_consultations( $parent, $type );
+                $consultations += $pages['consultations'];
+                // Appended per article: an article listed by a tagged post and
+                // a page has two owners, so it stays ambiguous.
+                foreach ( $pages['owner'] as $member => $pids ) {
+                    foreach ( $pids as $pid ) {
+                        $owner[ $member ][] = $pid;
+                    }
+                }
+            }
+        } catch ( \Throwable $e ) {
+            error_log( 'ai4d-topics: consultation page lookup failed: ' . $e->getMessage() );
+        }
+
         self::$memo = array( 'consultations' => $consultations, 'owner' => $owner );
         return self::$memo;
+    }
+
+    /**
+     * The published direct child pages of $parent as consultations, in ID
+     * order, with their owner entries. Throws on a failed query; the caller
+     * merges the result only when it returns.
+     *
+     * @return array{consultations: array<int, array{title: string, kind: string, members: int[], warning: ?string}>, owner: array<int, int[]>}
+     */
+    private static function page_consultations( int $parent, string $type ): array {
+        $consultations = array();
+        $owner         = array();
+
+        $ids = get_posts( array(
+            'post_type'        => 'page',
+            'post_parent'      => $parent,
+            'post_status'      => 'publish',
+            'posts_per_page'   => -1,
+            'fields'           => 'ids',
+            'orderby'          => 'ID',
+            'order'            => 'ASC',
+            'no_found_rows'    => true,
+            'suppress_filters' => true,
+        ) );
+
+        foreach ( $ids as $pid ) {
+            $pid                   = (int) $pid;
+            $entry                 = self::entry( $pid, 'page_query_loop', $type );
+            $consultations[ $pid ] = $entry;
+            foreach ( $entry['members'] as $member ) {
+                $owner[ $member ][] = $pid;
+            }
+        }
+
+        return array( 'consultations' => $consultations, 'owner' => $owner );
+    }
+
+    /**
+     * One consultation's entry: its title, the members of its Query Loops
+     * (without itself), and its warning. A throw while reading the loops
+     * gives no members and 'builder_unavailable'.
+     *
+     * @return array{title: string, kind: string, members: int[], warning: ?string}
+     */
+    private static function entry( int $cid, string $kind, string $type ): array {
+        $post  = get_post( $cid );
+        $entry = array(
+            'title'   => $post ? (string) $post->post_title : '',
+            'kind'    => $kind,
+            'members' => array(),
+            'warning' => null,
+        );
+        try {
+            $result           = self::lookup( $post ? (string) $post->post_content : '', $type );
+            $entry['members'] = array_values( array_diff( $result['members'], array( $cid ) ) );
+            $entry['warning'] = $result['warning'];
+        } catch ( \Throwable $e ) {
+            $entry['members'] = array();
+            $entry['warning'] = 'builder_unavailable';
+        }
+        return $entry;
     }
 
     /**

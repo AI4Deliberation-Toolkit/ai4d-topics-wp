@@ -687,6 +687,48 @@ class Test_Extractor extends AI4D_Topics_Test_Case {
         $this->assertSame( (string) $c, $extractor->payload( get_post( $in ) )['group'] );
     }
 
+    public function test_inline_publish_cost_with_parent_set() {
+        $this->set( array( 'send_groups' => true ) );
+        $t1     = $this->tag( 'cost-1' );
+        $t2     = $this->tag( 'cost-2' );
+        $parent = $this->factory->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Deliberations' ) );
+        $child1 = $this->factory->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_parent' => $parent, 'post_content' => $this->loop_markup( array( $t1 ) ) ) );
+        $this->factory->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_parent' => $parent, 'post_content' => $this->loop_markup( array( $t2 ) ) ) );
+        $a1 = $this->article( array( $t1 ), array( 'post_status' => 'draft' ) );
+        $a2 = $this->article( array( $t1 ), array( 'post_status' => 'draft' ) );
+
+        $calls = array();
+        $this->record( $calls, $this->ok_response() );
+        $this->hook();
+        $queries = array();
+        add_action( 'pre_get_posts', function ( $q ) use ( &$queries ) {
+            $queries[] = array( 'post_type' => $q->get( 'post_type' ), 'post_parent' => $q->get( 'post_parent' ) );
+        } );
+
+        // Without the parent page.
+        $calls   = array();
+        $queries = array();
+        wp_update_post( array( 'ID' => $a1, 'post_status' => 'publish' ) );
+        $base = count( $queries );
+        $this->assertSame( array( self::EXTRACT_URL ), array_column( $calls, 'url' ) );
+
+        // With it: +1 child-page query, +1 per child page's Query Loop.
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        AI4D_Topics_Consultations::reset();
+        $calls   = array();
+        $queries = array();
+        wp_update_post( array( 'ID' => $a2, 'post_status' => 'publish' ) );
+        $with = count( $queries );
+
+        $this->assertSame( $base + 1 + 2, $with );
+        $child_queries = array_filter( $queries, function ( $q ) use ( $parent ) {
+            return $q['post_type'] === 'page' && (int) $q['post_parent'] === $parent;
+        } );
+        $this->assertCount( 1, $child_queries, 'child-page lookup memoised once' );
+        $this->assertSame( array( self::EXTRACT_URL ), array_column( $calls, 'url' ) );
+        $this->assertSame( (string) $child1, json_decode( $calls[0]['body'], true )['group'] );
+    }
+
     public function test_hash_covers_exactly_sent_fields() {
         $id   = $this->article( array(), array( 'post_title' => '' ) );
         $post = get_post( $id );

@@ -424,4 +424,247 @@ class Test_Consultations extends AI4D_Topics_Test_Case {
         $c = $this->consultation( $this->ref( $p ) );
         $this->assertSame( 'unfiltered_query_loop', $this->consultation_info( $c )['warning'] );
     }
+
+    // ---- child pages of the consultation parent page (0.3.1) -------------------------
+
+    /** Merge keys into the stored settings and drop the memo. */
+    private function set( array $extra ): void {
+        update_option( 'ai4d_topics_settings', array_merge( (array) get_option( 'ai4d_topics_settings', array() ), $extra ) );
+        AI4D_Topics_Consultations::reset();
+    }
+
+    /** The published page whose direct children are consultations. */
+    private function parent_page(): int {
+        return (int) $this->factory->post->create( array(
+            'post_type'   => 'page',
+            'post_status' => 'publish',
+            'post_title'  => 'Deliberations',
+        ) );
+    }
+
+    private function child_page( int $parent, string $content, string $status = 'publish' ): int {
+        return (int) $this->factory->post->create( array(
+            'post_type'    => 'page',
+            'post_status'  => $status,
+            'post_parent'  => $parent,
+            'post_title'   => 'Consultation page',
+            'post_content' => $content,
+        ) );
+    }
+
+    /** The consultations, recomputed. */
+    private function consultations(): array {
+        AI4D_Topics_Consultations::reset();
+        return AI4D_Topics_Consultations::members()['consultations'];
+    }
+
+    /** A pre_get_posts counter for the child-page query of $parent. */
+    private function child_query_counter( int $parent, int &$count ): callable {
+        $cb = function ( $q ) use ( $parent, &$count ) {
+            if ( $q->get( 'post_type' ) === 'page' && (int) $q->get( 'post_parent' ) === $parent ) {
+                $count++;
+            }
+        };
+        add_action( 'pre_get_posts', $cb );
+        return $cb;
+    }
+
+    public function test_child_page_is_consultation() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $t     = $this->tag( 'page-ord' );
+        $child = $this->child_page( $parent, $this->loop_markup( $this->flat_query( array( $t ), array( 'orderBy' => 'title', 'order' => 'asc' ) ) ) );
+        $pc    = $this->article( array( $t ), array( 'post_title' => 'C' ) );
+        $pa    = $this->article( array( $t ), array( 'post_title' => 'A' ) );
+        $pb    = $this->article( array( $t ), array( 'post_title' => 'B' ) );
+
+        $c = $this->consultations();
+        $this->assertArrayHasKey( $child, $c );
+        $this->assertSame( 'page_query_loop', $c[ $child ]['kind'] );
+        $this->assertSame( array( $pa, $pb, $pc ), $c[ $child ]['members'] );
+        $this->assertNull( $c[ $child ]['warning'] );
+        $this->assertSame( 'Consultation page', $c[ $child ]['title'] );
+    }
+
+    public function test_child_pages_ignored_when() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $t      = $this->tag( 'page-ign' );
+        $markup = $this->loop_markup( $this->flat_query( array( $t ) ) );
+        $this->article( array( $t ) );
+
+        $live       = $this->child_page( $parent, $markup );
+        $draft      = $this->child_page( $parent, $markup, 'draft' );
+        $grandchild = $this->child_page( $live, $markup );
+        $top        = $this->child_page( 0, $markup );
+        $restored   = $this->child_page( $parent, $markup );
+        wp_trash_post( $restored );
+        wp_untrash_post( $restored );
+        $this->assertSame( 'draft', get_post_status( $restored ) );
+
+        $c = $this->consultations();
+        $this->assertArrayHasKey( $live, $c, 'the published child counts' );
+        $this->assertArrayNotHasKey( $draft, $c, 'draft child' );
+        $this->assertArrayNotHasKey( $grandchild, $c, 'grandchild' );
+        $this->assertArrayNotHasKey( $top, $c, 'top-level page' );
+        $this->assertArrayNotHasKey( $parent, $c, 'the parent itself' );
+        $this->assertArrayNotHasKey( $restored, $c, 'restored from trash (draft)' );
+
+        $this->set( array( 'consultation_parent_page' => 0 ) );
+        $this->assertArrayNotHasKey( $live, $this->consultations(), 'parent setting 0' );
+    }
+
+    public function test_child_page_warnings() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $this->article();
+        $none       = $this->child_page( $parent, '<!-- wp:paragraph --><p>Latest</p><!-- /wp:paragraph -->' );
+        $unfiltered = $this->child_page( $parent, $this->loop_markup( array( 'postType' => 'post', 'perPage' => 5 ) ) );
+
+        $c = $this->consultations();
+        $this->assertSame( 'page_query_loop', $c[ $none ]['kind'] );
+        $this->assertSame( 'no_query_loop', $c[ $none ]['warning'] );
+        $this->assertSame( array(), $c[ $none ]['members'] );
+        $this->assertSame( 'page_query_loop', $c[ $unfiltered ]['kind'] );
+        $this->assertSame( 'unfiltered_query_loop', $c[ $unfiltered ]['warning'] );
+        $this->assertSame( array(), $c[ $unfiltered ]['members'] );
+        $this->assertSame( array(), AI4D_Topics_Consultations::members()['owner'] );
+    }
+
+    public function test_child_page_body_is_synced_pattern() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $t     = $this->tag( 'page-sp' );
+        $a     = $this->article( array( $t ) );
+        $this->article();
+        $p     = $this->pattern( $this->loop_markup( $this->flat_query( array( $t ) ) ) );
+        $child = $this->child_page( $parent, $this->ref( $p ) );
+
+        $c = $this->consultations();
+        $this->assertSame( array( $a ), $c[ $child ]['members'] );
+        $this->assertNull( $c[ $child ]['warning'] );
+    }
+
+    public function test_page_part_skipped_when_pages_processed() {
+        $parent = $this->parent_page();
+        $t      = $this->tag( 'page-proc' );
+        $child  = $this->child_page( $parent, $this->loop_markup( $this->flat_query( array( $t ) ) ) );
+        $this->article( array( $t ) );
+        $count  = 0;
+        $cb     = $this->child_query_counter( $parent, $count );
+
+        $this->set( array( 'consultation_parent_page' => $parent, 'post_type' => 'page' ) );
+        $c = $this->consultations();
+        $this->assertArrayNotHasKey( $child, $c, 'page inline' );
+        $this->assertSame( array(), array_filter( $c, function ( $e ) {
+            return $e['kind'] === 'page_query_loop';
+        } ) );
+        $this->assertSame( 0, $count, 'page inline: no child query' );
+
+        $this->set( array( 'post_type' => 'post', 'background_post_types' => array( 'page' ) ) );
+        $c = $this->consultations();
+        $this->assertArrayNotHasKey( $child, $c, 'page in background' );
+        $this->assertSame( 0, $count, 'page in background: no child query' );
+
+        remove_action( 'pre_get_posts', $cb );
+    }
+
+    public function test_page_part_runs_for_other_hierarchical_inline_type() {
+        register_post_type( 'ogd_article', array( 'public' => true, 'hierarchical' => true ) );
+        register_taxonomy_for_object_type( 'post_tag', 'ogd_article' );
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent, 'post_type' => 'ogd_article' ) );
+        $t  = $this->tag( 'page-ogd' );
+        $mk = function ( array $tags ) {
+            $id = (int) $this->factory->post->create( array( 'post_type' => 'ogd_article', 'post_status' => 'publish' ) );
+            if ( $tags ) {
+                wp_set_object_terms( $id, $tags, 'post_tag' );
+            }
+            return $id;
+        };
+        $a1 = $mk( array( $t ) );
+        $a2 = $mk( array( $t ) );
+        $mk( array() );
+        $this->article( array( $t ) ); // a post, not an ogd_article
+        $child = $this->child_page( $parent, $this->loop_markup( array( 'postType' => 'ogd_article', 'perPage' => 10, 'taxQuery' => array( 'post_tag' => array( $t ) ) ) ) );
+
+        $c = $this->consultations();
+        $this->assertArrayHasKey( $child, $c );
+        $this->assertSame( 'page_query_loop', $c[ $child ]['kind'] );
+        $members = $c[ $child ]['members'];
+        sort( $members );
+        $this->assertSame( array( $a1, $a2 ), $members );
+        $this->assertSame( (string) $child, AI4D_Topics_Consultations::group_for( get_post( $a1 ) ) );
+    }
+
+    public function test_both_rules_together() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $tx = $this->tag( 'both-x' );
+        $ty = $this->tag( 'both-y' );
+        $t  = $this->consultation( $this->loop_markup( $this->flat_query( array( $tx ) ) ) );
+        $p  = $this->child_page( $parent, $this->loop_markup( $this->flat_query( array( $ty ) ) ) );
+        $x  = $this->article( array( $tx ) );
+        $y  = $this->article( array( $ty ) );
+        $z  = $this->article( array( $tx, $ty ) );
+
+        $c = $this->consultations();
+        $this->assertSame( 'query_loop', $c[ $t ]['kind'] );
+        $this->assertSame( 'page_query_loop', $c[ $p ]['kind'] );
+        $this->assertSame( (string) $t, AI4D_Topics_Consultations::group_for( get_post( $x ) ) );
+        $this->assertSame( (string) $p, AI4D_Topics_Consultations::group_for( get_post( $y ) ) );
+        $this->assertSame( array( $z ), AI4D_Topics_Consultations::ambiguous_ids() );
+        $this->assertNull( AI4D_Topics_Consultations::group_for( get_post( $z ) ) );
+        $this->assertSame( array( $t, $p ), AI4D_Topics_Consultations::members()['owner'][ $z ] );
+    }
+
+    public function test_page_part_failure_keeps_tagged_part() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $tx = $this->tag( 'fail-x' );
+        $ty = $this->tag( 'fail-y' );
+        $t  = $this->consultation( $this->loop_markup( $this->flat_query( array( $tx ) ) ) );
+        $p  = $this->child_page( $parent, $this->loop_markup( $this->flat_query( array( $ty ) ) ) );
+        $x  = $this->article( array( $tx ) );
+        $y  = $this->article( array( $ty ) );
+
+        $boom = function ( $q ) use ( $parent ) {
+            if ( $q->get( 'post_type' ) === 'page' && (int) $q->get( 'post_parent' ) === $parent ) {
+                throw new RuntimeException( 'boom' );
+            }
+        };
+        add_action( 'pre_get_posts', $boom );
+        $tmp = tempnam( sys_get_temp_dir(), 'ai4d-log' );
+        $old = ini_get( 'error_log' );
+        ini_set( 'error_log', $tmp );
+        try {
+            AI4D_Topics_Consultations::reset();
+            $m = AI4D_Topics_Consultations::members();
+        } finally {
+            ini_set( 'error_log', (string) $old );
+            remove_action( 'pre_get_posts', $boom );
+        }
+        $log = (string) file_get_contents( $tmp );
+        unlink( $tmp );
+
+        $this->assertSame( array( $t ), array_keys( $m['consultations'] ) );
+        $this->assertArrayNotHasKey( $p, $m['consultations'] );
+        $this->assertSame( array( $t ), $m['owner'][ $x ] );
+        $this->assertArrayNotHasKey( $y, $m['owner'] );
+        $this->assertStringContainsString( 'ai4d-topics: consultation page lookup failed: boom', $log );
+    }
+
+    public function test_page_group_and_neighbours() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $t = $this->tag( 'page-nb' );
+        $p = $this->child_page( $parent, $this->loop_markup( $this->flat_query( array( $t ), array( 'orderBy' => 'title', 'order' => 'asc' ) ) ) );
+        $c = $this->article( array( $t ), array( 'post_title' => 'C' ) );
+        $a = $this->article( array( $t ), array( 'post_title' => 'A' ) );
+        $b = $this->article( array( $t ), array( 'post_title' => 'B' ) );
+        AI4D_Topics_Consultations::reset();
+
+        $this->assertSame( (string) $p, AI4D_Topics_Consultations::group_for( get_post( $b ) ) );
+        $this->assertSame( array( $a, $c ), AI4D_Topics_Consultations::neighbours( get_post( $b ), (string) $p ) );
+    }
 }
