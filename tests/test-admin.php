@@ -75,6 +75,7 @@ class Test_Admin extends AI4D_Topics_Test_Case {
             'gateway_key_clear',
             'post_type',
             'include_tag',
+            'consultation_parent_page',
             'exclude_tags',
             'dry_run',
             'display_shape',
@@ -90,6 +91,52 @@ class Test_Admin extends AI4D_Topics_Test_Case {
                 "Form field missing: {$field}"
             );
         }
+    }
+
+    private function render_settings_output( array $stored ): string {
+        update_option( 'ai4d_topics_settings', array_merge( AI4D_Topics_Settings::get_all(), $stored ) );
+        ob_start();
+        ( new AI4D_Topics_Admin() )->render_settings_page();
+        return ob_get_clean();
+    }
+
+    public function test_parent_page_dropdown() {
+        $pub   = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Deliberations' ) );
+        $draft = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Old' ) );
+
+        $out = $this->render_settings_output( array( 'consultation_parent_page' => $draft ) );
+        $this->assertMatchesRegularExpression( '/<option[^>]*value=[\'"]0[\'"][^>]*>\s*— None —/u', $out );
+        $this->assertMatchesRegularExpression( '/<option[^>]*value=[\'"]' . $pub . '[\'"][^>]*>\s*Deliberations/', $out );
+        $this->assertMatchesRegularExpression( '/<option[^>]*value=[\'"]' . $draft . '[\'"][^>]*selected[^>]*>Old \(not published\)/', $out );
+
+        $out = $this->render_settings_output( array( 'consultation_parent_page' => 999999 ) );
+        $this->assertMatchesRegularExpression( '/<option[^>]*selected[^>]*>#999999 \(missing\)/', $out );
+
+        $out = $this->render_settings_output( array( 'consultation_parent_page' => $pub ) );
+        $this->assertMatchesRegularExpression( '/<option[^>]*value=[\'"]' . $pub . '[\'"][^>]*selected/', $out );
+        $this->assertStringNotContainsString( '(not published)', $out );
+    }
+
+    public function test_parent_page_dropdown_unlisted_published_page() {
+        $draft = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'Hidden top' ) );
+        $child = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_parent' => $draft, 'post_title' => 'Under draft' ) );
+        $out   = $this->render_settings_output( array( 'consultation_parent_page' => $child ) );
+        $this->assertMatchesRegularExpression( '/<option[^>]*value=[\'"]' . $child . '[\'"][^>]*selected[^>]*>Under draft<\/option>/', $out );
+        $this->assertSame( 1, preg_match_all( '/value=[\'"]' . $child . '[\'"]/', $out ) );
+    }
+
+    public function test_parent_page_dropdown_without_pages() {
+        $out = $this->render_settings_output( array( 'consultation_parent_page' => 999999 ) );
+        $this->assertStringContainsString( 'ai4d_topics_settings[consultation_parent_page]', $out );
+        $this->assertStringContainsString( '— None —', $out );
+        $this->assertStringContainsString( '#999999 (missing)', $out );
+    }
+
+    public function test_parent_page_row_when_pages_processed() {
+        $pub = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Deliberations' ) );
+        $out = $this->render_settings_output( array( 'consultation_parent_page' => $pub, 'post_type' => 'page' ) );
+        $this->assertStringContainsString( 'Not available while pages are processed as articles.', $out );
+        $this->assertMatchesRegularExpression( '/<option[^>]*value=[\'"]' . $pub . '[\'"][^>]*selected/', $out );
     }
 
     public function test_register_setting_wires_sanitize_callback() {

@@ -118,6 +118,7 @@ Settings → AI4D Topics, section "Consultations and similar articles":
 | Send titles | off | Send the post title (`title`) with the text. Switch on only after the toolkit profile is rebuilt from title and body. Key `send_titles` |
 | Background post types | (none) | Post types sent **only** by the background runner, never on save (the pilot: `ogd_article`). A type that is stored but not registered right now (its plugin deactivated) is kept and shown as "not registered right now; kept"; it is skipped until it is registered again. The inline Post type can't be one of them. Key `background_post_types` |
 | Consultation tag | `deliberation` | Tag slug marking posts that are consultations; the Query Loop in such a post defines its articles. Key `consultation_tag` |
+| Consultation parent page | none | Published pages directly under this page are consultations, in addition to posts with the consultation tag. Their articles are read from the page's Query Loop. Ignored while pages are processed as articles. Key `consultation_parent_page` |
 | Skip titles | (none) | One title per line. Articles with these titles are never sent and never suggested; case, Greek accents and spacing are ignored. Key `skip_titles` |
 | Show similar articles | off | Show the "similar articles" block under each article; it shows only while Send consultation is on. Key `similar_show` |
 | Include articles from the same consultation | off | Also suggest articles from the article's own consultation. Key `similar_same_show` |

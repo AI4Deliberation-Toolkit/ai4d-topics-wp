@@ -378,4 +378,51 @@ class Test_Settings extends WP_UnitTestCase {
         $this->assertSame( true, $s['send_groups'] );
         $this->assertSame( array_keys( ( new AI4D_Topics_Settings() )->defaults() ), array_keys( $s ) );
     }
+
+    public function test_parent_page_default() {
+        $this->assertSame( 0, AI4D_Topics_Settings::get_all()['consultation_parent_page'] );
+    }
+
+    public function test_parent_page_sanitize() {
+        $pub   = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+        $draft = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'draft' ) );
+        $post  = self::factory()->post->create( array( 'post_type' => 'post' ) );
+        $this->assertSame( $pub, AI4D_Topics_Settings::sanitize( array( 'consultation_parent_page' => (string) $pub ) )['consultation_parent_page'] );
+        $this->assertSame( $draft, AI4D_Topics_Settings::sanitize( array( 'consultation_parent_page' => (string) $draft ) )['consultation_parent_page'] );
+        foreach ( array( (string) $post, '-264', 'x', array(), '0', '999999' ) as $bad ) {
+            $this->assertSame( 0, AI4D_Topics_Settings::sanitize( array( 'consultation_parent_page' => $bad ) )['consultation_parent_page'] );
+        }
+    }
+
+    public function test_parent_page_stored_kept() {
+        $draft = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'draft' ) );
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => $draft ) );
+        $out = AI4D_Topics_Settings::sanitize( array( 'consultation_parent_page' => (string) $draft, 'display_top_n' => 7 ) );
+        $this->assertSame( $draft, $out['consultation_parent_page'] );
+        $this->assertSame( 7, $out['display_top_n'] );
+
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => 999999 ) );
+        $this->assertSame( 999999, AI4D_Topics_Settings::sanitize( array( 'consultation_parent_page' => '999999' ) )['consultation_parent_page'] );
+        $this->assertSame( 0, AI4D_Topics_Settings::sanitize( array( 'consultation_parent_page' => '999998' ) )['consultation_parent_page'] );
+    }
+
+    public function test_parent_page_first_save_through_wordpress() {
+        delete_option( 'ai4d_topics_settings' );
+        register_setting( 'ai4d_topics_settings_group', 'ai4d_topics_settings', array( 'sanitize_callback' => array( 'AI4D_Topics_Settings', 'sanitize' ) ) );
+        $page = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => $page ) );
+        $this->assertSame( $page, get_option( 'ai4d_topics_settings' )['consultation_parent_page'] );
+    }
+
+    public function test_consultation_parent_helper() {
+        $page = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish' ) );
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => $page, 'post_type' => 'post' ) );
+        $this->assertSame( $page, AI4D_Topics_Settings::consultation_parent() );
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => $page, 'post_type' => 'page' ) );
+        $this->assertSame( 0, AI4D_Topics_Settings::consultation_parent() );
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => $page, 'background_post_types' => array( 'page' ) ) );
+        $this->assertSame( 0, AI4D_Topics_Settings::consultation_parent() );
+        update_option( 'ai4d_topics_settings', array( 'consultation_parent_page' => 0 ) );
+        $this->assertSame( 0, AI4D_Topics_Settings::consultation_parent() );
+    }
 }

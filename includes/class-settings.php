@@ -53,6 +53,8 @@ class AI4D_Topics_Settings {
             'send_titles'         => false,
             'background_post_types' => array(),
             'consultation_tag'    => 'deliberation',
+            // 0.3.1: consultations as child pages of this page (0 = none).
+            'consultation_parent_page' => 0,
             'skip_titles'         => array(),
             'similar_show'        => false,
             'similar_count'       => '',
@@ -257,6 +259,17 @@ class AI4D_Topics_Settings {
             $merged['consultation_tag'] = $defaults['consultation_tag'];
         }
 
+        // consultation_parent_page: the stored value is kept as posted back even
+        // when its page is unpublished or gone; a new value must be a page.
+        $parent = is_scalar( $merged['consultation_parent_page'] ) ? (int) $merged['consultation_parent_page'] : 0;
+        if ( $parent <= 0 ) {
+            $parent = 0;
+        } elseif ( $parent !== (int) ( $stored['consultation_parent_page'] ?? 0 ) ) {
+            $found  = get_post( $parent );
+            $parent = ( $found instanceof WP_Post && $found->post_type === 'page' ) ? $parent : 0;
+        }
+        $merged['consultation_parent_page'] = $parent;
+
         // skip_titles, similar_exclude_prefixes: one per line
         $merged['skip_titles']              = self::sanitize_lines( $merged['skip_titles'] );
         $merged['similar_exclude_prefixes'] = self::sanitize_lines( $merged['similar_exclude_prefixes'] );
@@ -293,6 +306,19 @@ class AI4D_Topics_Settings {
             || ! empty( $s['send_titles'] )
             || ! empty( $s['similar_show'] )
             || ! empty( $s['background_post_types'] );
+    }
+
+    /**
+     * The consultation parent page ID, or 0 when none is set or pages are
+     * processed as articles (the setting is ignored then).
+     */
+    public static function consultation_parent( ?array $settings = null ): int {
+        $s      = $settings ?? self::get_all();
+        $parent = is_scalar( $s['consultation_parent_page'] ?? 0 ) ? (int) ( $s['consultation_parent_page'] ?? 0 ) : 0;
+        if ( $parent <= 0 || in_array( 'page', self::processed_types( $s ), true ) ) {
+            return 0;
+        }
+        return $parent;
     }
 
     /**

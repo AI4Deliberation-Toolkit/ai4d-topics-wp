@@ -216,6 +216,12 @@ class AI4D_Topics_Admin {
                             </td>
                         </tr>
                         <tr>
+                            <th><label for="consultation_parent_page">Consultation parent page</label></th>
+                            <td>
+                                <?php $this->render_parent_page_row( $settings ); ?>
+                            </td>
+                        </tr>
+                        <tr>
                             <th><label for="skip_titles">Skip titles</label></th>
                             <td>
                                 <textarea name="ai4d_topics_settings[skip_titles]" id="skip_titles" rows="4" class="large-text"><?php echo esc_textarea( implode( "\n", (array) $settings['skip_titles'] ) ); ?></textarea>
@@ -402,6 +408,46 @@ class AI4D_Topics_Admin {
             $this->scan = ( new AI4D_Topics_Runner( $this->extractor ) )->scan();
         }
         return $this->scan;
+    }
+
+    /**
+     * The parent page select. The stored page is always an option, whatever its
+     * state, so saving other settings never resets it (and it renders while pages
+     * are processed too, for the same reason).
+     */
+    private function render_parent_page_row( array $settings ): void {
+        $stored = max( 0, (int) ( $settings['consultation_parent_page'] ?? 0 ) );
+        $name   = 'ai4d_topics_settings[consultation_parent_page]';
+        $select = wp_dropdown_pages( array(
+            'name'              => $name,
+            'id'                => 'consultation_parent_page',
+            'selected'          => $stored,
+            'show_option_none'  => '— None —',
+            'option_none_value' => '0',
+            'post_status'       => 'publish',
+            'echo'              => 0,
+        ) );
+        if ( ! is_string( $select ) || $select === '' ) {
+            $select = '<select name="' . esc_attr( $name ) . '" id="consultation_parent_page">'
+                . '<option value="0">' . esc_html( '— None —' ) . '</option></select>';
+        }
+        if ( $stored > 0 && ! preg_match( '/value=[\'"]' . $stored . '[\'"]/', $select ) ) {
+            $page = get_post( $stored );
+            if ( ! ( $page instanceof WP_Post ) || $page->post_type !== 'page' ) {
+                $label = '#' . $stored . ' (missing)';
+            } else {
+                $label = get_the_title( $page ) . ( $page->post_status === 'publish' ? '' : ' (not published)' );
+            }
+            $option = '<option value="' . (int) $stored . '" selected="selected">' . esc_html( $label ) . '</option>';
+            $pos    = strripos( $select, '</select>' );
+            $select = $pos === false ? $select . $option : substr_replace( $select, $option, $pos, 0 );
+        }
+        echo $select; // phpcs:ignore WordPress.Security.EscapeOutput -- built from wp_dropdown_pages() and escaped parts.
+        ?>
+        <p class="description">Published pages directly under this page are consultations, in addition to posts with the consultation tag. Their articles are read from the page's Query Loop.</p>
+        <?php if ( in_array( 'page', AI4D_Topics_Settings::processed_types( $settings ), true ) ) : ?>
+            <p class="description">Not available while pages are processed as articles.</p>
+        <?php endif;
     }
 
     /** The number of eligible articles, by the runner's own scan. Counts pass check_connection false (decision 22). */
