@@ -23,6 +23,10 @@ class AI4D_Topics_Runner {
     const TAXONOMY_HOOK = 'ai4d_topics_taxonomy_refresh';
     const STATE_OPTION  = 'ai4d_topics_runner_state';
 
+    // A consultation-structure change waits this long, so a page switched to
+    // draft and back while being edited makes one pass (spec 4.3).
+    const STRUCTURE_DELAY = 300;
+
     // Pass statuses.
     const DONE           = 'done';
     const MORE           = 'more';
@@ -72,6 +76,7 @@ class AI4D_Topics_Runner {
         add_action( 'trashed_post', array( $this, 'on_post_id' ), 10, 1 );
         add_action( 'untrashed_post', array( $this, 'on_post_id' ), 10, 1 );
         add_action( 'deleted_post', array( $this, 'on_deleted_post' ), 10, 2 );
+        add_action( 'post_updated', array( $this, 'on_post_updated' ), 10, 3 );
         add_action( 'set_object_terms', array( $this, 'on_set_object_terms' ), 10, 4 );
         add_action( 'ai4d_topics_sent', array( $this, 'on_sent' ), 10, 1 );
 
@@ -90,20 +95,54 @@ class AI4D_Topics_Runner {
 
     public function on_save_post( $post_id, $post = null ): void {
         $this->trigger( $post instanceof WP_Post ? $post : $post_id );
+        $this->structure_trigger( $post instanceof WP_Post ? $post : $post_id );
     }
 
     public function on_transition_post_status( $new_status, $old_status, $post ): void {
         $publish_change = $new_status !== $old_status && ( $new_status === 'publish' || $old_status === 'publish' );
         $this->trigger( $post, $publish_change );
+        $this->structure_trigger( $post );
     }
 
     public function on_post_id( $post_id ): void {
         $this->trigger( $post_id );
+        $this->structure_trigger( $post_id );
     }
 
     public function on_deleted_post( $post_id, $post = null ): void {
         // A force-delete fires no transition_post_status: a published article going away changes its neighbours' lists.
         $this->trigger( $post instanceof WP_Post ? $post : $post_id, $post instanceof WP_Post && $post->post_status === 'publish' );
+        $this->structure_trigger( $post instanceof WP_Post ? $post : $post_id );
+    }
+
+    /**
+     * A page moved into or out of the consultation parent (spec 4.3 case 2).
+     * Fires for every update of every post, so it returns at once unless one
+     * side is a page. The after-post is not checked again: a move out is
+     * caught here only. Never throws.
+     */
+    public function on_post_updated( $post_id, $post_after = null, $post_before = null ): void {
+        try {
+            $after  = $post_after instanceof WP_Post && $post_after->post_type === 'page' ? $post_after : null;
+            $before = $post_before instanceof WP_Post && $post_before->post_type === 'page' ? $post_before : null;
+            if ( $after === null && $before === null ) {
+                return;
+            }
+            if ( $post_after instanceof WP_Post && ( wp_is_post_revision( $post_after ) || wp_is_post_autosave( $post_after ) ) ) {
+                return;
+            }
+            $settings = AI4D_Topics_Settings::get_all();
+            $parent   = (int) ( $settings['consultation_parent_page'] ?? 0 );
+            if ( $parent <= 0 ) {
+                return;
+            }
+            if ( ( $after !== null && (int) $after->post_parent === $parent )
+                || ( $before !== null && (int) $before->post_parent === $parent ) ) {
+                self::schedule_structure_pass( $settings );
+            }
+        } catch ( \Throwable $e ) {
+            self::log_error( 'runner structure trigger failed', $e, is_numeric( $post_id ) ? (int) $post_id : 0 );
+        }
     }
 
     public function on_set_object_terms( $object_id, $terms = null, $tt_ids = null, $taxonomy = '' ): void {
@@ -139,6 +178,46 @@ class AI4D_Topics_Runner {
             self::schedule( 0 );
         } catch ( \Throwable $e ) {
             self::log_error( 'runner trigger failed', $e, ( $post instanceof WP_Post ) ? (int) $post->ID : 0 );
+        }
+    }
+
+    /**
+     * Schedule a delayed pass for a change to the consultation structure
+     * (spec 4.3 cases 1, 3, 4): a page directly under the consultation parent,
+     * the parent page itself, or any synced pattern. Reads only the post and
+     * the settings (the raw parent value, plan decision 1); no consultation
+     * lookup, no refresh marker. Never throws.
+     */
+    private function structure_trigger( $post ): void {
+        try {
+            if ( ! ( $post instanceof WP_Post ) ) {
+                $post = is_numeric( $post ) ? get_post( (int) $post ) : null;
+            }
+            if ( ! ( $post instanceof WP_Post ) ) {
+                return;
+            }
+            if ( wp_is_post_revision( $post ) || wp_is_post_autosave( $post ) ) {
+                return;
+            }
+            $settings = AI4D_Topics_Settings::get_all();
+            $parent   = (int) ( $settings['consultation_parent_page'] ?? 0 );
+            $accept   = $post->post_type === 'wp_block'
+                || ( $parent > 0 && (
+                    ( $post->post_type === 'page' && (int) $post->post_parent === $parent )
+                    || (int) $post->ID === $parent
+                ) );
+            if ( $accept ) {
+                self::schedule_structure_pass( $settings );
+            }
+        } catch ( \Throwable $e ) {
+            self::log_error( 'runner structure trigger failed', $e, ( $post instanceof WP_Post ) ? (int) $post->ID : ( is_numeric( $post ) ? (int) $post : 0 ) );
+        }
+    }
+
+    /** The structure path's only write: a pass at +STRUCTURE_DELAY, keeping an earlier event. */
+    private static function schedule_structure_pass( array $settings ): void {
+        if ( AI4D_Topics_Settings::runner_active( $settings ) ) {
+            self::schedule( self::STRUCTURE_DELAY );
         }
     }
 

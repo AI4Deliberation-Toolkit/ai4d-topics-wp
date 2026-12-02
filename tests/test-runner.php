@@ -1520,6 +1520,401 @@ class Test_Runner extends AI4D_Topics_Test_Case {
         $this->assertSame( array(), $urls );
     }
 
+    // ------------------------------------------------- consultation structure
+
+    /** A published top-level page (the consultation parent once set()). */
+    private function parent_page(): int {
+        return (int) self::factory()->post->create( array(
+            'post_type'   => 'page',
+            'post_status' => 'publish',
+            'post_title'  => 'Deliberations',
+        ) );
+    }
+
+    private function child_page( int $parent, string $status = 'publish', array $extra = array() ): int {
+        return (int) self::factory()->post->create( array_merge( array(
+            'post_type'    => 'page',
+            'post_status'  => $status,
+            'post_parent'  => $parent,
+            'post_title'   => 'Consultation page',
+            'post_content' => 'Consultation page body.',
+        ), $extra ) );
+    }
+
+    /** No members() lookup ran since the last reset() (plan decision 5). */
+    private function assert_no_lookup( string $msg ): void {
+        $memo = new ReflectionProperty( 'AI4D_Topics_Consultations', 'memo' );
+        $memo->setAccessible( true );
+        $this->assertNull( $memo->getValue(), $msg . ': no consultation lookup' );
+    }
+
+    /** Before an act: no runner event, no memo, no refresh marker, no recorded HTTP. */
+    private function prepare(): void {
+        $this->clear_runner();
+        AI4D_Topics_Consultations::reset();
+        delete_option( 'ai4d_topics_similar_refresh_at' );
+        $this->calls = array();
+    }
+
+    /** One runner event at about +300 s, and no HTTP, no lookup, no refresh marker. */
+    private function assert_structure_pass( string $msg ): void {
+        $events = $this->events();
+        $this->assertCount( 1, $events, $msg );
+        $this->assertEqualsWithDelta( time() + 300, $events[0], 5, $msg );
+        $this->assertSame( array(), $this->calls, $msg . ': no HTTP' );
+        $this->assert_no_lookup( $msg );
+        $this->assertFalse( get_option( 'ai4d_topics_similar_refresh_at' ), $msg . ': no refresh marker' );
+    }
+
+    public function test_child_page_changes_schedule_delayed_pass() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_content' => 'Edited body.' ) );
+        $this->assert_structure_pass( 'edit' );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_status' => 'draft' ) );
+        $this->assert_structure_pass( 'publish > draft' );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_status' => 'publish' ) );
+        $this->assert_structure_pass( 'draft > publish' );
+
+        $this->prepare();
+        wp_trash_post( $child );
+        $this->assert_structure_pass( 'trash' );
+
+        $this->prepare();
+        wp_untrash_post( $child );
+        $this->assert_structure_pass( 'untrash' );
+
+        $this->prepare();
+        wp_delete_post( $child, true );
+        $this->assert_structure_pass( 'force delete' );
+        $this->assertNull( get_post( $child ) );
+    }
+
+    public function test_future_child_page_published_schedules() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent, 'future', array( 'post_date' => gmdate( 'Y-m-d H:i:s', time() + DAY_IN_SECONDS ) ) );
+        $this->assertSame( 'future', get_post_status( $child ) );
+
+        $this->prepare();
+        wp_publish_post( $child );
+
+        $this->assertSame( 'publish', get_post_status( $child ) );
+        $this->assert_structure_pass( 'future > publish' );
+    }
+
+    public function test_move_out_and_in_schedule() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+        $top   = $this->child_page( 0 );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_parent' => 0 ) );
+        $this->assertSame( 0, (int) get_post( $child )->post_parent );
+        $this->assert_structure_pass( 'move out' );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $top, 'post_parent' => $parent ) );
+        $this->assertSame( $parent, (int) get_post( $top )->post_parent );
+        $this->assert_structure_pass( 'move in' );
+    }
+
+    public function test_move_between_unrelated_parents_schedules_nothing() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $a     = $this->child_page( 0 );
+        $b     = $this->child_page( 0 );
+        $page  = $this->child_page( $a );
+        $other = $this->child_page( 0 );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $page, 'post_parent' => $b ) );
+        $this->assertSame( $b, (int) get_post( $page )->post_parent );
+        $this->assertSame( array(), $this->events(), 'move from A to B' );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $other, 'post_content' => 'Edited body.' ) );
+        $this->assertSame( array(), $this->events(), 'unrelated top-level page' );
+        $this->assertSame( array(), $this->calls );
+        $this->assert_no_lookup( 'unrelated' );
+    }
+
+    public function test_parent_page_changes_schedule() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $this->child_page( $parent );
+        $this->prepare();
+        wp_trash_post( $parent );
+        $this->assert_structure_pass( 'parent trashed' );
+
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $this->child_page( $parent );
+        $this->prepare();
+        wp_update_post( array( 'ID' => $parent, 'post_status' => 'draft' ) );
+        $this->assert_structure_pass( 'parent set to draft' );
+
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+        $this->prepare();
+        wp_delete_post( $parent, true );
+        $this->assert_structure_pass( 'parent force-deleted' );
+        // WordPress moves the children up to the deleted page's parent (the top level).
+        $this->assertSame( 0, (int) get_post( $child )->post_parent );
+    }
+
+    public function test_synced_pattern_schedules_without_parent() {
+        $this->assertSame( 0, (int) ( AI4D_Topics_Settings::get_all()['consultation_parent_page'] ?? 0 ) );
+
+        $this->prepare();
+        $pattern = wp_insert_post( array( 'post_type' => 'wp_block', 'post_status' => 'publish', 'post_title' => 'Pattern', 'post_content' => 'Pattern body.' ) );
+        $this->assertIsInt( $pattern );
+        $this->assert_structure_pass( 'pattern inserted' );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $pattern, 'post_content' => 'Pattern body, edited.' ) );
+        $this->assert_structure_pass( 'pattern updated' );
+
+        $this->prepare();
+        wp_trash_post( $pattern );
+        $this->assert_structure_pass( 'pattern trashed' );
+
+        $this->prepare();
+        wp_delete_post( $pattern, true );
+        $this->assert_structure_pass( 'pattern force-deleted' );
+    }
+
+    public function test_structure_change_keeps_earlier_event() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+        $this->prepare();
+        AI4D_Topics_Runner::schedule( 0 );
+        $before = $this->events();
+        $this->assertCount( 1, $before );
+        $this->assertLessThanOrEqual( time(), $before[0] );
+
+        wp_update_post( array( 'ID' => $child, 'post_content' => 'Edited body.' ) );
+
+        $this->assertSame( $before, $this->events() );
+    }
+
+    public function test_structure_paths_with_same_switch_on() {
+        $this->set( array( 'similar_same_show' => true ) );
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_content' => 'Edited body.' ) );
+        $this->assert_structure_pass( 'child edited' );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_parent' => 0 ) );
+        $this->assert_structure_pass( 'move out' );
+
+        $this->prepare();
+        wp_trash_post( $parent );
+        $this->assert_structure_pass( 'parent trashed' );
+
+        $this->prepare();
+        wp_insert_post( array( 'post_type' => 'wp_block', 'post_status' => 'publish', 'post_title' => 'Pattern', 'post_content' => 'Pattern body.' ) );
+        $this->assert_structure_pass( 'pattern saved' );
+    }
+
+    public function test_structure_needs_active_runner() {
+        $this->settings( array( 'background_post_types' => array() ) );
+        $this->assertFalse( AI4D_Topics_Settings::runner_active() );
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+
+        $this->prepare();
+        wp_update_post( array( 'ID' => $child, 'post_content' => 'Edited body.' ) );
+
+        $this->assertSame( array(), $this->events() );
+    }
+
+    public function test_post_updated_throw_never_escapes() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $child = $this->child_page( $parent );
+        $this->prepare();
+        AI4D_Topics_Log::clear();
+
+        $broken = false;
+        add_action( 'post_updated', function () use ( &$broken ) {
+            $broken = true;
+        }, 9 );
+        add_action( 'post_updated', function () use ( &$broken ) {
+            $broken = false;
+        }, 11 );
+        add_filter( 'pre_option_ai4d_topics_settings', function ( $pre ) use ( &$broken ) {
+            if ( $broken ) {
+                throw new RuntimeException( 'settings broken' );
+            }
+            return $pre;
+        } );
+
+        $result = wp_update_post( array( 'ID' => $child, 'post_content' => 'Edited body.' ) );
+
+        $this->assertSame( $child, $result );
+        $this->assertSame( 'Edited body.', get_post( $child )->post_content );
+        $found = false;
+        foreach ( $this->log_rows( 'runner_error' ) as $row ) {
+            if ( strpos( $row['message'], 'runner structure trigger failed' ) !== false && strpos( $row['message'], 'settings broken' ) !== false ) {
+                $found = true;
+            }
+        }
+        $this->assertTrue( $found, 'a runner_error row names the structure trigger and the cause' );
+    }
+
+    public function test_article_triggers_still_immediate() {
+        $parent = $this->parent_page();
+        $this->set( array( 'consultation_parent_page' => $parent ) );
+        $this->prepare();
+
+        $this->article();
+
+        $events = $this->events();
+        $this->assertCount( 1, $events );
+        $this->assertEqualsWithDelta( time(), $events[0], 5 );
+    }
+
+    // ------------------------------------------- consultation pages, end to end
+
+    /**
+     * Inline `post` articles A, M, B in one tag (loop order B, M, A), an
+     * unrelated U, the parent page and its child P listing the tag; all four
+     * articles sent as they are now. The parent setting is not set yet.
+     *
+     * @return array{parent: int, p: int, a: int, m: int, b: int, u: int}
+     */
+    private function pages_fixture( bool $send_groups ): array {
+        $this->settings( array( 'send_groups' => $send_groups, 'consultation_tag' => 'deliberation' ) );
+        $t  = (int) self::factory()->tag->create( array( 'name' => 'e2e-consultation' ) );
+        $mk = function ( string $title, string $date, array $tags ) {
+            $id = (int) self::factory()->post->create( array(
+                'post_type'    => 'post',
+                'post_status'  => 'publish',
+                'post_title'   => $title,
+                'post_content' => $title . ' body.',
+                'post_date'    => $date,
+            ) );
+            if ( $tags ) {
+                wp_set_object_terms( $id, $tags, 'post_tag' );
+            }
+            return $id;
+        };
+        $a = $mk( 'Article A', '2024-01-01 10:00:00', array( $t ) );
+        $m = $mk( 'Article M', '2024-02-01 10:00:00', array( $t ) );
+        $b = $mk( 'Article B', '2024-03-01 10:00:00', array( $t ) );
+        $u = $mk( 'Article U', '2024-04-01 10:00:00', array() );
+
+        $parent = $this->parent_page();
+        $loop   = '<!-- wp:query ' . wp_json_encode( array( 'query' => array( 'postType' => 'post', 'perPage' => 10, 'taxQuery' => array( 'post_tag' => array( $t ) ) ) ) ) . ' -->'
+            . '<div class="wp-block-query"><!-- wp:post-template --><!-- wp:post-title /--><!-- /wp:post-template --></div>'
+            . '<!-- /wp:query -->';
+        $p = $this->child_page( $parent, 'publish', array( 'post_content' => $loop ) );
+
+        AI4D_Topics_Consultations::reset();
+        foreach ( array( $a, $m, $b, $u ) as $id ) {
+            $this->mark_sent( $id );
+        }
+        AI4D_Topics_Consultations::reset();
+        $this->assertSame( array(), $this->runner()->scan()['out_of_date'], 'all sent before the parent is set' );
+        $this->prepare();
+
+        return array( 'parent' => $parent, 'p' => $p, 'a' => $a, 'm' => $m, 'b' => $b, 'u' => $u );
+    }
+
+    /** Extract bodies as sent, recorded ahead of the class stub (which still answers). */
+    private function record_extract_bodies( array &$bodies ): void {
+        add_filter( 'pre_http_request', function ( $pre, $args, $url ) use ( &$bodies ) {
+            if ( strpos( (string) $url, '/extract' ) !== false ) {
+                $body     = json_decode( (string) ( $args['body'] ?? '' ), true );
+                $bodies[] = is_array( $body['input'] ?? null ) ? $body['input'] : $body;
+            }
+            return $pre;
+        }, 1, 3 );
+    }
+
+    public function test_setting_parent_resends_only_members() {
+        $f      = $this->pages_fixture( true );
+        $bodies = array();
+        $this->record_extract_bodies( $bodies );
+
+        $this->set( array( 'consultation_parent_page' => $f['parent'] ) );
+        AI4D_Topics_Consultations::reset();
+
+        $due = $this->runner()->scan()['out_of_date'];
+        sort( $due );
+        $want = array( $f['a'], $f['m'], $f['b'] );
+        sort( $want );
+        $this->assertSame( $want, $due );
+
+        $this->pass();
+
+        $sent = $this->extracts();
+        sort( $sent );
+        $this->assertSame( $want, $sent );
+        $this->assertCount( 3, $bodies );
+        foreach ( $bodies as $body ) {
+            $this->assertSame( (string) $f['p'], $body['group'] ?? null, 'article ' . ( $body['article_id'] ?? '?' ) );
+        }
+        $this->assertSame( (string) $f['p'], get_post_meta( $f['a'], '_ai4d_group', true ) );
+    }
+
+    public function test_resent_member_shows_same_section() {
+        $f = $this->pages_fixture( true );
+        $this->set( array( 'similar_show' => true, 'similar_same_show' => true ) );
+        $this->prepare();
+        $b                    = $f['b'];
+        $p                    = (string) $f['p'];
+        $this->similar_answer = function () use ( $b, $p ) {
+            return $this->response( 200, array(
+                'results'   => array( array( 'article_id' => $b, 'score' => 0.9, 'group' => $p ) ),
+                'profile'   => 'p',
+                'threshold' => 0.8,
+            ) );
+        };
+
+        $this->set( array( 'consultation_parent_page' => $f['parent'] ) );
+        AI4D_Topics_Consultations::reset();
+        for ( $i = 0; $i < 5 && ! in_array( $f['a'], $this->similars(), true ); $i++ ) {
+            $this->pass();
+        }
+        $this->assertContains( $f['a'], $this->similars() );
+
+        $html = ( new AI4D_Topics_Renderer() )->build_similar_html( get_post( $f['a'] ), AI4D_Topics_Settings::get_all() );
+        $this->assertStringContainsString( 'ai4d-similar-same', $html );
+        $this->assertStringContainsString( get_permalink( $b ), $html );
+
+        $this->set( array( 'similar_show' => false ) );
+        $this->assertSame( '', ( new AI4D_Topics_Renderer() )->build_similar_html( get_post( $f['a'] ), AI4D_Topics_Settings::get_all() ) );
+    }
+
+    public function test_setting_parent_with_send_groups_off_resends_nothing() {
+        $f = $this->pages_fixture( false );
+        $this->assertTrue( AI4D_Topics_Settings::runner_active() );
+
+        $this->set( array( 'consultation_parent_page' => $f['parent'] ) );
+        AI4D_Topics_Consultations::reset();
+
+        $this->assertSame( array(), $this->runner()->scan()['out_of_date'] );
+        $this->pass();
+        $this->assertSame( array(), $this->extracts() );
+    }
+
     // -------------------------------------------------------------- read-only
 
     public function test_pass_writes_no_posts() {
